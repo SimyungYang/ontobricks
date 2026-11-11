@@ -153,6 +153,8 @@ body:is(.read-only-version, .role-viewer, .read-only-locked) #docUploadBtn,
 body:is(.read-only-version, .role-viewer, .read-only-locked) #docClearQueueBtn,
 body:is(.read-only-version, .role-viewer, .read-only-locked) #docFileInput,
 body:is(.read-only-version, .role-viewer, .read-only-locked) #docFileList button[onclick*="deleteFile"],
+body:is(.read-only-version, .role-viewer, .read-only-locked) #docUCImportBtn,
+body:is(.read-only-version, .role-viewer, .read-only-locked) #docUCRefreshBtn,
 /* --- Ontology > Import: every "import from …" trigger + module checkboxes. */
 body:is(.read-only-version, .role-viewer, .read-only-locked) #importOwlLocalBtn,
 body:is(.read-only-version, .role-viewer, .read-only-locked) #importRdfsLocalBtn,

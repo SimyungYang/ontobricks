@@ -1,0 +1,77 @@
+<!-- Knowledge Store: import from Unity Catalog Pages and Domains -->
+<!-- JS: /static/domain/js/domain-documents-uc.js -->
+<div class="modal fade" id="ucKnowledgeModal" tabindex="-1" aria-labelledby="ucKnowledgeModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="ucKnowledgeModalLabel">
+                    <i class="bi bi-journal-bookmark me-2"></i>Import from UC Pages
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small mb-3">
+                    Each Unity Catalog page becomes a Markdown document in this Knowledge Store,
+                    so Generate, Mapping and business rules can use its business definition.
+                    Select whole domains (all their pages) or individual pages.
+                </p>
+                <div id="ucKnowledgeState" class="mb-3" aria-live="polite"></div>
+
+                <div class="row g-3">
+                    <div class="col-md-5">
+                        <div class="card h-100">
+                            <div class="card-header">
+                                <span><i class="bi bi-diagram-3 me-1"></i> Domains</span>
+                            </div>
+                            <div class="card-body uc-knowledge-pane" id="ucDomainTree">
+                                <div class="text-muted small fst-italic">Loading domains...</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-md-7">
+                        <div class="card h-100">
+                            <div class="card-header">
+                                <span><i class="bi bi-journal-text me-1"></i> Pages
+                                    <span class="text-muted small" id="ucPageDomainLabel"></span>
+                                </span>
+                            </div>
+                            <div class="card-body uc-knowledge-pane" id="ucPageList">
+                                <div class="text-muted small fst-italic">Select a domain to list its pages.</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap gap-4 mt-3">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" id="ucIncludeSubdomains" checked>
+                        <label class="form-check-label small" for="ucIncludeSubdomains">Include subdomains</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" id="ucIncludeDrafts">
+                        <label class="form-check-label small" for="ucIncludeDrafts">Include draft pages</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" id="ucIncludeOverview" checked>
+                        <label class="form-check-label small" for="ucIncludeOverview">Add a domain overview document</label>
+                    </div>
+                </div>
+
+                <div id="ucImportProgress" class="mt-3 d-none" aria-live="polite">
+                    <div class="progress" role="progressbar" aria-label="Import progress"
+                         aria-valuemin="0" aria-valuemax="100">
+                        <div class="progress-bar" id="ucImportProgressBar"></div>
+                    </div>
+                    <div class="text-muted small mt-1" id="ucImportProgressText"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span class="text-muted small me-auto" id="ucSelectionSummary">Nothing selected</span>
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                <button type="button" class="btn btn-primary" id="ucImportBtn" disabled>
+                    <i class="bi bi-box-arrow-in-down me-1"></i> Import
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

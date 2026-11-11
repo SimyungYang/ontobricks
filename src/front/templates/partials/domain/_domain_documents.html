@@ -7,10 +7,20 @@
         <h4 class="mb-1"><i class="bi bi-file-earmark-text me-2"></i>Knowledge Store</h4>
         <p class="text-muted mb-0 small">Upload documents, parse them once, and consult the retrieved text</p>
     </div>
-    <button type="button" class="btn btn-sm btn-outline-primary onto-discuss-btn"
-            title="Open the domain discussion" onclick="openDomainDiscussion()">
-        <i class="bi bi-chat-dots"></i>
-    </button>
+    <div class="d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-outline-primary onto-discuss-btn"
+                title="Open the domain discussion" onclick="openDomainDiscussion()">
+            <i class="bi bi-chat-dots"></i>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="docUCRefreshBtn"
+                title="Re-read every document imported from Unity Catalog">
+            <i class="bi bi-arrow-repeat me-1"></i> Refresh from UC
+        </button>
+        <button type="button" class="btn btn-sm btn-primary" id="docUCImportBtn"
+                title="Import Unity Catalog pages and domains as documents">
+            <i class="bi bi-journal-bookmark me-1"></i> Import from UC Pages
+        </button>
+    </div>
 </div>
 
 <div class="domain-documents-stack">

@@ -31,7 +31,9 @@ const TASK_TYPE_URLS = {
     'registry_archive': '/dtwin#sync',
     'quality_checks': '/dtwin#quality',
     'graph_analytics': '/dtwin#analytics',
-    'entity_job_action': '/dtwin'
+    'entity_job_action': '/dtwin',
+    'knowledge_store_uc_import': '/domain#documents',
+    'knowledge_store_uc_refresh': '/domain#documents'
 };
 
 // =====================================================

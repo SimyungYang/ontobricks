@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='domain/css/domain-versions.css') }}?v={{ asset_version }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='domain/css/domain-audit.css') }}?v={{ asset_version }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='domain/css/domain-collaboration.css') }}?v={{ asset_version }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='domain/css/domain-documents-uc.css') }}?v={{ asset_version }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='global/css/config.css') }}">
 {% endblock %}
 
@@ -110,6 +111,9 @@
     </div>
 </div>
 
+<!-- Knowledge Store: import from UC Pages (page-level, outside any section) -->
+{% include "partials/domain/_domain_documents_uc_modal.html" %}
+
 <!-- Hidden file input for loading domains from file -->
 <input type="file" id="domainFileInput" accept=".json" class="file-input-hidden" aria-label="Load domain JSON file">
 
@@ -137,6 +141,7 @@
 <script src="{{ url_for('static', filename='domain/js/domain-audit.js') }}?v={{ asset_version }}"></script>
 <script src="{{ url_for('static', filename='domain/js/domain-collaboration.js') }}?v={{ asset_version }}"></script>
 <script src="{{ url_for('static', filename='domain/js/domain-documents.js') }}?v={{ asset_version }}"></script>
+<script src="{{ url_for('static', filename='domain/js/domain-documents-uc.js') }}?v={{ asset_version }}"></script>
 <script src="{{ url_for('static', filename='domain/js/domain-owl-content.js') }}?v={{ asset_version }}"></script>
 <script src="{{ url_for('static', filename='domain/js/domain-r2rml.js') }}?v={{ asset_version }}"></script>
 <!-- Build section (sync): parse injected JSON before query-sync -->
