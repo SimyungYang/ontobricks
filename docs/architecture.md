@@ -382,6 +382,20 @@ per-file upload cap** (base64 inflation against the Statement Execution API's
 ~16 MiB limit). Generate and Mapping are read-only corpus consumers and never
 invoke the extractor. Creating a new version copies the parsed-text rows.
 
+Unity Catalog Pages and Domains are a second Knowledge Store source. The
+`back/core/databricks/knowledge/` package reads them over REST and writes one
+Markdown document per page (plus optional domain overviews) through the same
+`prepare_upload` path, so they are `ready` at once and agents read them with no
+change. Import and refresh run as TaskManager jobs.
+
+> **Code detail** — `UCKnowledgeClient` (pagination, "API not enabled" mapped
+> to `UCKnowledgeUnavailableError`, forwarded user token first and app service
+> principal on 401/403), `UCKnowledgeRenderer` (front matter with the
+> `uc_resource` name, filenames), `UCKnowledgeImporter` (selection, 500-page
+> cap) and `UCKnowledgeRefresher` (update / remove on 404 or back-to-draft).
+> Routes: `GET /domain/documents/uc/{availability,domains,pages}`,
+> `POST /domain/documents/uc/{import,refresh}`.
+
 ---
 
 ## Module Structure

@@ -112,6 +112,63 @@ UTF-8 text formats are ready immediately. Unsupported formats remain failed
 and are not sent to Generate or Mapping. Creating a new domain version copies the
 parsed documents forward.
 
+### Import from Unity Catalog Pages and Domains
+
+Business definitions already written in Unity Catalog can feed the Knowledge
+Store without copying them by hand. Each UC **page** becomes one Markdown
+document, and each selected UC **domain** can add an overview document. Generate,
+Mapping and the business-rules generator read these documents like any upload.
+
+- **Import from UC Pages** (section header) opens a picker.
+  - Left: the UC domain tree. Tick a domain to import all of its pages.
+  - Right: the pages of the domain you click. Tick single pages to import them.
+  - Options: include subdomains, include draft pages (published only by
+    default), and add a domain overview document.
+  - The import runs in the background (Task Tracker) and imports at most
+    500 pages per run; the summary says how many were left out.
+- **Refresh from UC** re-reads every imported document.
+  - Changed pages and domains are updated in place.
+  - Documents whose page or domain was deleted, or whose page went back to
+    draft after being imported as published, are removed.
+  - Generate then flags the affected documents as changed, as for any re-upload.
+- Imported documents carry a **UC Page** or **UC Domain** badge.
+
+| Document | File name | Content |
+|---|---|---|
+| UC page | `uc-page-<title>-<id8>.md` | Front matter (page, domain path, synonyms, description, state, update time, linked assets) and the page body |
+| UC domain | `uc-domain-<name>-<id8>.md` | Description, owners, parent and subdomains, tag key, and an index of its pages |
+
+Example page document:
+
+```markdown
+---
+source: "uc_page"
+uc_resource: "pages/1234abcd-..."
+title: "Net Revenue"
+domain_path: "Corporate > Finance"
+synonyms: ["sales", "turnover"]
+state: "PUBLISHED"
+source_assets:
+  - "UC table main.finance.revenue"
+---
+
+# Net Revenue
+
+Net revenue is gross sales minus returns and discounts.
+```
+
+> **Access and availability**
+>
+> - The UC Knowledge Pages and Domains APIs are in Beta. When the Pages API is
+>   not enabled in the workspace, the picker says so and only domain overviews
+>   can be imported.
+> - OntoBricks reads UC with your user token first. Databricks Apps user scopes
+>   do not cover these APIs yet, so when your token is refused OntoBricks reads
+>   with the app identity and shows a note.
+> - Unity Catalog only lists the pages of domains the reader administers.
+> - Linked assets are best-effort: if they cannot be listed, documents are
+>   imported without them.
+
 ## Application Workflow
 
 OntoBricks follows a 3-step workflow:
