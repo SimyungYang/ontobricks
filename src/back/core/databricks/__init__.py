@@ -29,6 +29,14 @@ from back.core.databricks.document.VolumeDocument import VolumeDocument  # noqa:
 from back.core.databricks.document.VolumeDocumentSource import VolumeDocumentSource  # noqa: F401
 from back.core.databricks.document.VolumeImportJob import VolumeImportJob  # noqa: F401
 from back.core.databricks.document.VolumeImportPlan import VolumeImportPlan  # noqa: F401
+from back.core.databricks.knowledge import (  # noqa: F401
+    UCDomainTree,
+    UCImportSelection,
+    UCKnowledgeClient,
+    UCKnowledgeImporter,
+    UCKnowledgeRefresher,
+    UCKnowledgeUnavailableError,
+)
 
 # Backward-compatible wrappers for previously module-level functions
 is_databricks_app = DatabricksAuth.is_databricks_app
@@ -86,6 +94,12 @@ __all__ = [
     "VolumeDocumentSource",
     "VolumeImportJob",
     "VolumeImportPlan",
+    "UCDomainTree",
+    "UCImportSelection",
+    "UCKnowledgeClient",
+    "UCKnowledgeImporter",
+    "UCKnowledgeRefresher",
+    "UCKnowledgeUnavailableError",
     "is_databricks_app",
     "get_local_user_email",
     "normalize_host",

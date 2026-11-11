@@ -192,6 +192,7 @@ const DocManager = {
                                 ${f.size != null ? `<span class="text-muted">(${formatSize(f.size)})</span>` : ''}
                             </span>
                             <div class="d-flex align-items-center gap-1">
+                                ${sourceBadge(f.name)}
                                 ${parseStatusBadge(f)}
                                 ${retryButton}
                                 <button class="btn btn-sm btn-outline-primary py-0 px-1"
@@ -346,6 +347,17 @@ function parseStatusBadge(file) {
     return `<span class="badge ${badgeClass}"${detail}>
         <i class="bi ${icon} me-1"></i>${label}
     </span>`;
+}
+
+// Documents written by the UC Pages import (domain-documents-uc.js).
+function sourceBadge(name) {
+    if (/^uc-page-.*\.md$/.test(name)) {
+        return '<span class="badge text-bg-light border" title="Imported from a Unity Catalog page"><i class="bi bi-journal-bookmark me-1"></i>UC Page</span>';
+    }
+    if (/^uc-domain-.*\.md$/.test(name)) {
+        return '<span class="badge text-bg-light border" title="Overview of a Unity Catalog domain"><i class="bi bi-diagram-3 me-1"></i>UC Domain</span>';
+    }
+    return '';
 }
 
 function fileIcon(name) {

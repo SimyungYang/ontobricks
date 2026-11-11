@@ -154,6 +154,71 @@ The original file name is kept.
 > asked to consent once on their next visit. Without it, import reports a
 > permission error instead of falling back to the app service principal.
 
+### Import from Unity Catalog Pages and Domains
+
+Business definitions already written in Unity Catalog can feed the Knowledge
+Store without copying them by hand. Each UC **page** becomes one Markdown
+document, and each selected UC **domain** can add an overview document. Generate,
+Mapping and the business-rules generator read these documents like any upload.
+
+- **Import from UC Pages** (section header) opens a picker.
+  - Left: the UC domain tree. Tick a domain to import all of its pages.
+  - Right: the pages of the domain you click. Tick single pages to import them.
+  - **Add pages by link or ID**: paste page links copied from Discover or page
+    IDs, one per line or separated by commas or spaces. The picker shows how
+    many pages it recognised. This works even when you cannot browse a domain.
+  - Options: include subdomains, include draft pages (published only by
+    default), and add a domain overview document.
+  - The import runs in the background (Task Tracker) and imports at most
+    500 pages per run; the summary says how many were left out.
+- **Refresh from UC** re-reads every imported document.
+  - Changed pages and domains are updated in place.
+  - Documents whose page or domain was deleted, or whose page went back to
+    draft after being imported as published, are removed.
+  - Generate then flags the affected documents as changed, as for any re-upload.
+- Imported documents carry a **UC Page** or **UC Domain** badge.
+
+| Document | File name | Content |
+|---|---|---|
+| UC page | `uc-page-<title>-<id8>.md` | Front matter (page, domain path, synonyms, description, state, update time) and the page body |
+| UC domain | `uc-domain-<name>-<id8>.md` | Description, owners, parent and subdomains, tag key, and an index of its pages |
+
+Domains are labelled by the last segment of their tag key (for example
+`Retail/Loyalty` is shown as **Loyalty**, with `Retail > Loyalty` as its path).
+
+Example page document:
+
+```markdown
+---
+source: "uc_page"
+uc_resource: "pages/1234abcd-..."
+title: "Net Revenue"
+domain_path: "Corporate > Finance"
+synonyms: ["sales", "turnover"]
+state: "PUBLISHED"
+---
+
+# Net Revenue
+
+Net revenue is gross sales minus returns and discounts.
+```
+
+> **Access and availability**
+>
+> - The UC Knowledge Pages and Domains APIs are in Beta. When the Pages API is
+>   not enabled in the workspace, the picker says so and only domain overviews
+>   can be imported.
+> - OntoBricks tries your user token first on every call. When Unity Catalog
+>   refuses it (Databricks Apps user scopes do not cover these APIs yet, or you
+>   lack the right on that call), only that call is retried with the app
+>   identity, and the picker notes that some content was read with the app
+>   identity.
+> - **Listing the pages of a domain needs domain admin rights.** Reading one
+>   page you know only needs read access to the page. If listing is denied,
+>   add the pages by link or ID; domain overviews can still be imported.
+> - Related and source assets of a page are **not imported yet**: the Pages
+>   API has no call to list a page's asset links.
+
 ## Application Workflow
 
 OntoBricks follows a 3-step workflow:
@@ -928,10 +993,11 @@ page no longer exists, or the UC Pages API is not available. In every warning
 case the **last synced value is kept** and flagged with
 `ontobricks:definitionWarning` — nothing is dropped silently.
 
-> **UC Pages availability.** The Databricks SDK used by OntoBricks does not
-> expose a UC Pages / business-glossary API yet. Page references can be stored
-> today; they are reported with a "UC Pages API not available" warning and keep
-> their last value until a Pages connector is enabled.
+> **UC Pages references.** Glossary references on classes are not synced from
+> UC Pages yet; they are reported with a "UC Pages API not available" warning and
+> keep their last value. To give Generate and Mapping the page content today,
+> import the pages into the Knowledge Store (see *Import from Unity Catalog Pages
+> and Domains*).
 
 ### R2RML Output
 

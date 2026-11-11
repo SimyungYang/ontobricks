@@ -1,0 +1,198 @@
+================================================================================
+## Import Unity Catalog Pages and Domains into the Knowledge Store
+================================================================================
+
+Context: Business definitions written as Unity Catalog Knowledge Pages (Beta)
+had to be copied by hand into the Knowledge Store before Generate, Mapping or
+the business-rules generator could use them. Each UC page now becomes one
+Markdown document and each selected UC domain an overview document, stored
+through the existing DocumentParseService.prepare_upload path (plain .md is
+ready at once; identical re-imports are no-ops). Agents read them as ordinary
+Knowledge Store documents, so nothing under src/agents or src/mcp-server
+changes. "Refresh from UC" re-reads imported documents, updates changed ones
+and removes those whose page/domain is gone or whose page went back to draft.
+UC is read with the forwarded user token first; on 401/403 (Apps user scopes
+do not cover these APIs) the app service principal is used and the UI says so.
+A workspace where the Pages API is off gets a dedicated "not enabled" state.
+No DB schema change.
+
+Changes:
+
+1. src/back/core/databricks/knowledge/UCKnowledgeClient.py
+   New read-only REST client for /api/2.0/domains and /api/2.0/knowledge/pages
+   (full pagination, domain/state filter, best-effort asset links); maps
+   "not enabled" to UCKnowledgeUnavailableError and 404 to NotFoundError;
+   tries credentials in order and switches identity only on 401/403.
+2. src/back/core/databricks/knowledge/UCKnowledgeUnavailableError.py
+   New OntoBricksError (503) carrying which API ("pages" / "domains") is off.
+3. src/back/core/databricks/knowledge/UCKnowledgeRenderer.py
+   Renders page / domain Markdown with a YAML front matter (uc_resource, title,
+   domain path, synonyms, state, update time, linked assets with UC tables by
+   full name); builds uc-page-<slug>-<id8>.md / uc-domain-<slug>-<id8>.md
+   filenames (Unicode kept, unsafe characters removed, length capped) and
+   parses the front matter back on refresh.
+4. src/back/core/databricks/knowledge/UCDomainTree.py
+   Domain hierarchy index: paths, children, subtree, nested browse tree.
+5. src/back/core/databricks/knowledge/UCImportSelection.py
+   Validated import request (domain ids, page ids, subdomains, drafts,
+   domain overview).
+6. src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+   Import run: collects pages (500-page cap with a clear message), keeps the
+   original filename of an already imported page/domain, skips drafts unless
+   asked, imports domain overviews even when the Pages API is off.
+7. src/back/core/databricks/knowledge/UCKnowledgeRefresher.py
+   Refresh run: updated / unchanged / removed / failed per document.
+8. src/back/core/databricks/knowledge/__init__.py, src/back/core/databricks/__init__.py,
+   src/back/core/databricks/constants.py
+   Package re-exports and UC_DOMAINS_PATH / UC_KNOWLEDGE_PAGES_PATH.
+9. src/api/routers/internal/domain.py
+   GET /domain/documents/uc/{availability,domains,pages} and
+   POST /domain/documents/uc/{import,refresh} (TaskManager jobs
+   knowledge_store_uc_import / knowledge_store_uc_refresh); the client is
+   built from the request identity's user token, not get_auth_headers.
+10. src/front/templates/partials/domain/_domain_documents_uc_modal.html (new),
+    src/front/templates/partials/domain/_domain_documents.html,
+    src/front/templates/domain.html
+    "Import from UC Pages" / "Refresh from UC" section actions and the picker
+    modal (domain tree, page list, options, progress), wired page-level.
+11. src/front/static/domain/js/domain-documents-uc.js (new),
+    src/front/static/domain/css/domain-documents-uc.css (new)
+    Picker logic, not-enabled / denied / app-identity states, task progress
+    through waitForTask, escaped rendering of every UC string.
+12. src/front/static/domain/js/domain-documents.js
+    "UC Page" / "UC Domain" badges in the document list.
+13. src/front/static/global/css/permissions.css, src/front/static/global/js/task-tracker.js
+    Hide the new actions for viewers / read-only versions; deep-link the new
+    task types to Domain -> Knowledge Store.
+14. docs/user-guide.md, docs/architecture.md
+    Document the UC Pages import, refresh rules, file format and access notes.
+15. tests/units/core/test_uc_knowledge_client.py, test_uc_knowledge_renderer.py,
+    test_uc_knowledge_importer.py, tests/units/api/test_uc_knowledge_routes.py,
+    tests/units/front/test_domain_documents_uc_ui.py (new)
+    Pagination, not-enabled mapping, fallback only on auth errors, rendering and
+    filename rules, importer idempotency and cap, refresh update/remove, route
+    and task-worker contracts, UI contracts and a node escaping check.
+
+Modified files:
+- changelogs/v0.9.2/simyung-yang_2026-11-11.log
+- docs/architecture.md
+- docs/user-guide.md
+- src/api/routers/internal/domain.py
+- src/back/core/databricks/__init__.py
+- src/back/core/databricks/constants.py
+- src/back/core/databricks/knowledge/__init__.py
+- src/back/core/databricks/knowledge/UCDomainTree.py
+- src/back/core/databricks/knowledge/UCImportSelection.py
+- src/back/core/databricks/knowledge/UCKnowledgeClient.py
+- src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+- src/back/core/databricks/knowledge/UCKnowledgeRefresher.py
+- src/back/core/databricks/knowledge/UCKnowledgeRenderer.py
+- src/back/core/databricks/knowledge/UCKnowledgeUnavailableError.py
+- src/front/static/domain/css/domain-documents-uc.css
+- src/front/static/domain/js/domain-documents-uc.js
+- src/front/static/domain/js/domain-documents.js
+- src/front/static/global/css/permissions.css
+- src/front/static/global/js/task-tracker.js
+- src/front/templates/domain.html
+- src/front/templates/partials/domain/_domain_documents.html
+- src/front/templates/partials/domain/_domain_documents_uc_modal.html
+- tests/units/api/test_uc_knowledge_routes.py
+- tests/units/core/test_uc_knowledge_client.py
+- tests/units/core/test_uc_knowledge_importer.py
+- tests/units/core/test_uc_knowledge_renderer.py
+- tests/units/front/test_domain_documents_uc_ui.py
+
+Tests: uv run --frozen pytest -q -m 'not scenario' -> 9734 passed, 338 skipped, 8 deselected in 893.6s (0 failed; includes tests/units/architecture). New UC tests: 18 client, 18 renderer/tree, 22 importer/refresher, 13 routes, 11 UI.
+
+================================================================================
+## UC Pages import: add pages by link, per-call identity fallback, live shapes
+================================================================================
+
+Context: Review follow-up. Listing a domain's pages needs domain admin rights,
+while reading one page only needs the knowledge scope, so ordinary users could
+not browse but could read pages they know. One denied page list also moved the
+whole client onto the app identity, so explicitly chosen pages skipped the
+user token. Live fevm responses showed that domains have no display name
+(tag_key is the human hierarchical name), the page list returns metadata only,
+and the asset-link list call does not exist (HTTP 404 "No API found").
+
+Changes:
+
+1. src/back/core/databricks/knowledge/UCKnowledgeClient.py
+   Fallback is per call: each call tries the user token first and the app
+   identity only for that call after 401/403; later pages of one list stay on
+   the identity that answered the first page; read_as is user / app / mixed.
+2. src/back/core/databricks/knowledge/UCImportSelection.py
+   Entries may be Discover links, pages/<id> names or ids: the last
+   8-4-4-4-12 UUID wins, otherwise the last path segment; unrecognised entries
+   are rejected with a ValidationError that lists them.
+3. src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+   A denied page list no longer fails the run: other domains, pages added by
+   id and domain overviews still import, and the summary explains that
+   listing needs domain admin rights; a page's domain path is fetched once
+   when the domain list hides it.
+4. src/back/core/databricks/knowledge/UCKnowledgeRenderer.py, UCDomainTree.py
+   Domains are labelled by the last tag_key segment (then subtitle, then id);
+   tag_key gives the domain path, overview title and uc-domain filename slug;
+   tree nodes carry the path for tooltips.
+5. src/front/templates/partials/domain/_domain_documents_uc_modal.html,
+   src/front/static/domain/js/domain-documents-uc.js
+   "Add pages by link or ID" textarea with a parsed count, merged into
+   page_ids and usable when browsing is denied or disabled; dedicated "needs
+   domain admin rights" message in the page pane on 403; "Some content was
+   read with the app identity" note for app / mixed.
+6. docs/user-guide.md, docs/architecture.md
+   Document the link-based import, the domain admin rule for listing, the
+   per-call fallback, the tag_key labels, and that page assets are not
+   imported yet because the API has no list call.
+7. tests/units/core/test_uc_knowledge_client.py, test_uc_knowledge_renderer.py,
+   test_uc_knowledge_importer.py, tests/units/api/test_uc_knowledge_routes.py,
+   tests/units/front/test_domain_documents_uc_ui.py
+   Fixtures use the live domain / page-list shapes; new tests for per-call
+   fallback and mixed read_as, the "No API found" asset-link case (one quiet
+   attempt per run), link parsing and rejection, denied listing, tag_key labels.
+
+Modified files:
+- changelogs/v0.9.2/simyung-yang_2026-11-11.log
+- docs/architecture.md
+- docs/user-guide.md
+- src/back/core/databricks/knowledge/UCDomainTree.py
+- src/back/core/databricks/knowledge/UCImportSelection.py
+- src/back/core/databricks/knowledge/UCKnowledgeClient.py
+- src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+- src/back/core/databricks/knowledge/UCKnowledgeRenderer.py
+- src/front/static/domain/js/domain-documents-uc.js
+- src/front/templates/partials/domain/_domain_documents_uc_modal.html
+- tests/units/api/test_uc_knowledge_routes.py
+- tests/units/core/test_uc_knowledge_client.py
+- tests/units/core/test_uc_knowledge_importer.py
+- tests/units/core/test_uc_knowledge_renderer.py
+- tests/units/front/test_domain_documents_uc_ui.py
+
+Tests: uv run --frozen pytest -q -m 'not scenario' -> 9753 passed, 338 skipped, 8 deselected in 877.9s (0 failed; includes tests/units/architecture).
+
+## Integration: UC Pages import on integration-latest + Korean UI strings
+
+Context: merged feat/knowledge-store-uc-pages into integration-latest, which
+also carries the UC Volume import and the UC definition sync. The upstream PR
+ships English UI strings only; this fork adds the Korean translations.
+
+Changes:
+1. src/back/core/databricks/__init__.py, src/api/routers/internal/domain.py,
+   src/front/templates/domain.html — kept both the UC Volume import and the
+   UC Pages import exports, routes and scripts (merge resolution).
+2. docs/user-guide.md, docs/architecture.md — kept both Knowledge Store
+   sections; the definition-sync note no longer claims there is no UC Pages
+   API and points to the Knowledge Store import instead.
+3. src/front/static/global/js/i18n-ko.js — Korean strings for the UC Pages
+   picker, refresh action, badges, availability states and run summaries.
+
+Modified files:
+- src/back/core/databricks/__init__.py
+- src/api/routers/internal/domain.py
+- src/front/templates/domain.html
+- docs/user-guide.md
+- docs/architecture.md
+- src/front/static/global/js/i18n-ko.js
+
+Tests: see the integration test run below.

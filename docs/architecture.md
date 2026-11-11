@@ -394,6 +394,20 @@ a local upload, parsed inline on the worker so no per-file parse tasks are
 spawned. A 401 (expired forwarded token) stops the job and lists the remaining
 files; it never retries as the service principal. The source path appears in
 the task summary and logs; it is not a `domain_documents` column.
+Unity Catalog Pages and Domains are a second Knowledge Store source. The
+`back/core/databricks/knowledge/` package reads them over REST and writes one
+Markdown document per page (plus optional domain overviews) through the same
+`prepare_upload` path, so they are `ready` at once and agents read them with no
+change. Import and refresh run as TaskManager jobs.
+
+> **Code detail** — `UCKnowledgeClient` (pagination, "API not enabled" mapped
+> to `UCKnowledgeUnavailableError`, forwarded user token first on every call and
+> the app service principal for that call only on 401/403; `read_as` is
+> `user` / `app` / `mixed`), `UCKnowledgeRenderer` (front matter with the
+> `uc_resource` name, filenames), `UCKnowledgeImporter` (selection, 500-page
+> cap) and `UCKnowledgeRefresher` (update / remove on 404 or back-to-draft).
+> Routes: `GET /domain/documents/uc/{availability,domains,pages}`,
+> `POST /domain/documents/uc/{import,refresh}`.
 
 ---
 

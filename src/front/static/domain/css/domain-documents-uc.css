@@ -1,0 +1,63 @@
+/* Knowledge Store: import from Unity Catalog Pages and Domains modal. */
+
+.uc-knowledge-pane {
+    max-height: 50vh;
+    min-height: 12rem;
+    overflow-y: auto;
+}
+
+.uc-domain-tree,
+.uc-domain-tree ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.uc-domain-tree ul {
+    padding-left: 1.25rem;
+    border-left: 1px solid var(--db-border-light);
+    margin-left: 0.45rem;
+}
+
+.uc-domain-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.375rem;
+    border-radius: var(--db-radius-control);
+}
+
+.uc-domain-row:hover {
+    background: var(--db-hover-indigo);
+}
+
+.uc-domain-row.active {
+    background: var(--db-primary-soft);
+}
+
+.uc-domain-open {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--db-text);
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.uc-domain-open:focus-visible {
+    outline: none;
+    box-shadow: var(--db-focus-ring);
+    border-radius: var(--db-radius-control);
+}
+
+.uc-page-row + .uc-page-row {
+    border-top: 1px solid var(--db-border-light);
+}
+
+.uc-page-description {
+    word-break: keep-all;
+}
