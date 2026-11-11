@@ -120,7 +120,7 @@ def test_user_auth_failure_falls_back_to_app_identity():
     assert client.read_as == "app"
 
 
-def test_fallback_is_sticky_for_later_calls():
+def test_fallback_is_per_call_and_user_token_is_tried_again():
     def handler(url, params, token):
         if token == "user-token":
             return _Response(401, {"message": "invalid scope"})
@@ -128,6 +128,51 @@ def test_fallback_is_sticky_for_later_calls():
 
     client, http = _client(handler)
     client.list_domains()
+    client.list_domains()
+
+    assert [c["token"] for c in http.calls] == [
+        "user-token",
+        "app-token",
+        "user-token",
+        "app-token",
+    ]
+    assert client.read_as == "app"
+
+
+def test_denied_page_list_does_not_stop_user_page_reads():
+    def handler(url, params, token):
+        if url.endswith("/knowledge/pages"):
+            if token == "user-token":
+                return _Response(403, {"error_code": "PERMISSION_DENIED"})
+            return _Response(200, {"pages": []})
+        return _Response(200, {"name": "pages/p1"})
+
+    client, http = _client(handler)
+    client.list_pages("fin")
+    client.get_page("p1")
+
+    assert [c["token"] for c in http.calls] == ["user-token", "app-token", "user-token"]
+    assert client.read_as == "mixed"
+
+
+def test_read_as_is_user_when_only_the_user_answered():
+    client, _ = _client(lambda url, p, t: _Response(200, {"domains": []}))
+    client.list_domains()
+    assert client.read_as == "user"
+
+
+def test_later_list_pages_stay_on_the_identity_that_answered_first():
+    pages = {
+        None: {"domains": [{"domain_id": "a"}], "next_page_token": "t2"},
+        "t2": {"domains": [{"domain_id": "b"}]},
+    }
+
+    def handler(url, params, token):
+        if token == "user-token":
+            return _Response(403, {"message": "denied"})
+        return _Response(200, pages[params.get("page_token")])
+
+    client, http = _client(handler)
     client.list_domains()
 
     assert [c["token"] for c in http.calls] == ["user-token", "app-token", "app-token"]
@@ -176,6 +221,19 @@ def test_network_error_maps_to_infrastructure_error():
 
     with pytest.raises(InfrastructureError):
         client.list_domains()
+
+
+def test_missing_asset_link_list_endpoint_maps_to_unavailable():
+    body = {
+        "error_code": "ENDPOINT_NOT_FOUND",
+        "message": "No API found for 'GET /knowledge/pages/p1/asset-link-categories/SOURCE/asset-links'",
+    }
+    client, http = _client(lambda url, p, t: _Response(404, body))
+
+    with pytest.raises(UCKnowledgeUnavailableError):
+        client.list_asset_links("pages/p1", "SOURCE")
+
+    assert len(http.calls) == 1
 
 
 def test_asset_link_denial_never_moves_client_to_app_identity():

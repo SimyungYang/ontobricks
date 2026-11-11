@@ -9,6 +9,7 @@ keeps working on ``source_hash``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from back.core.databricks.document import ParseStatus
@@ -28,10 +29,24 @@ ProgressFn = Callable[[int, int, str], None]
 CancelledFn = Callable[[], bool]
 
 
+@dataclass
+class _PageCollection:
+    """Page ids gathered for one run plus what limited the gathering."""
+
+    ids: List[str] = field(default_factory=list)
+    capped: int = 0
+    pages_off: bool = False
+    denied_domains: List[str] = field(default_factory=list)
+
+
 class UCKnowledgeImporter:
     """Write UC pages and domains into one ``(folder, version)`` Knowledge Store."""
 
     MAX_PAGES_PER_RUN = 500
+    LIST_DENIED_NOTE = (
+        "Listing the pages of a domain needs domain admin rights in Unity "
+        "Catalog; add pages by link or ID instead."
+    )
 
     def __init__(
         self,
@@ -45,6 +60,7 @@ class UCKnowledgeImporter:
         self._folder = folder
         self._version = version
         self._tree: Optional[UCDomainTree] = None
+        self._paths: Dict[str, List[str]] = {}
         self._links_supported = True
 
     @property
@@ -101,7 +117,7 @@ class UCKnowledgeImporter:
         """Render and store one page document; returns a per-item result."""
         domain_id = UCKnowledgeClient.resource_id(page.get("domain", ""))
         text = UCKnowledgeRenderer.render_page(
-            page, self.domain_tree().path(domain_id), self._asset_links(page)
+            page, self._domain_path(domain_id), self._asset_links(page)
         )
         return self._store(
             filename or UCKnowledgeRenderer.page_filename(page),
@@ -109,6 +125,21 @@ class UCKnowledgeImporter:
             UCKnowledgeRenderer.SOURCE_PAGE,
             page.get("name", ""),
         )
+
+    def _domain_path(self, domain_id: str) -> List[str]:
+        """Path of a page's domain, fetching it once when the list hid it."""
+        tree = self.domain_tree()
+        if tree.get(domain_id) is not None or not domain_id:
+            return tree.path(domain_id)
+        if domain_id not in self._paths:
+            try:
+                domain = self._client.get_domain(domain_id)
+                self._paths[domain_id] = UCKnowledgeRenderer.domain_tag_path(
+                    domain
+                ) or [UCKnowledgeRenderer.domain_label(domain)]
+            except OntoBricksError:
+                self._paths[domain_id] = [domain_id]
+        return self._paths[domain_id]
 
     def store_domain(
         self,
@@ -120,9 +151,10 @@ class UCKnowledgeImporter:
         tree = self.domain_tree()
         domain_id = UCDomainTree.domain_id(domain)
         pages, note = self._direct_pages(domain_id, includes_drafts)
-        path = tree.path(domain_id) if tree.get(domain_id) else [
-            UCKnowledgeRenderer.domain_label(domain)
-        ]
+        path = tree.path(domain_id) if tree.get(domain_id) else (
+            UCKnowledgeRenderer.domain_tag_path(domain)
+            or [UCKnowledgeRenderer.domain_label(domain)]
+        )
         text = UCKnowledgeRenderer.render_domain(
             domain, path, tree.children(domain_id), pages, includes_drafts, note
         )
@@ -185,7 +217,7 @@ class UCKnowledgeImporter:
         except UCKnowledgeUnavailableError:
             return None, "Page index unavailable (Knowledge Pages API not enabled)."
         except AuthorizationError:
-            return None, "Page index unavailable (listing pages was denied)."
+            return None, "Page index unavailable (listing pages needs domain admin rights)."
         direct = [
             p
             for p in pages
@@ -203,11 +235,13 @@ class UCKnowledgeImporter:
     ) -> Dict[str, Any]:
         """Import the selected pages / domains and return a run summary."""
         existing = self.existing_documents()
-        page_ids, capped, pages_off = self._collect_page_ids(selection)
+        collected = self._collect_page_ids(selection)
         domain_ids = self._overview_domain_ids(selection)
-        if pages_off and not domain_ids:
+        if collected.pages_off and not domain_ids:
             raise UCKnowledgeUnavailableError("pages")
-        work: List[Tuple[str, str]] = [("page", pid) for pid in page_ids]
+        if collected.denied_domains and not collected.ids and not domain_ids:
+            raise AuthorizationError(self.LIST_DENIED_NOTE)
+        work: List[Tuple[str, str]] = [("page", pid) for pid in collected.ids]
         work += [("domain", did) for did in domain_ids]
 
         results: List[Dict[str, Any]] = []
@@ -224,19 +258,21 @@ class UCKnowledgeImporter:
                 )
             if on_progress is not None:
                 on_progress(index + 1, len(work), results[-1]["filename"])
-        return self._summary(results, len(work), capped, pages_off, cancelled)
+        return self._summary(results, len(work), collected, cancelled)
 
-    def _collect_page_ids(
-        self, selection: UCImportSelection
-    ) -> Tuple[List[str], int, bool]:
-        """Ordered unique page ids, the count dropped by the cap, pages-off flag."""
+    def _collect_page_ids(self, selection: UCImportSelection) -> _PageCollection:
+        """Ordered unique page ids (capped); domains whose listing was denied."""
         state = None if selection.include_drafts else UCKnowledgeClient.STATE_PUBLISHED
         ids: Dict[str, None] = {}
+        denied: List[str] = []
         for domain_id in selection.domain_ids:
             try:
                 pages = self._client.list_pages(domain_id, state)
             except UCKnowledgeUnavailableError:
-                return [], 0, True
+                return _PageCollection(pages_off=True)
+            except AuthorizationError:
+                denied.append(domain_id)
+                continue
             for page in pages:
                 page_domain = UCKnowledgeClient.resource_id(page.get("domain", ""))
                 if not selection.include_subdomains and page_domain != domain_id:
@@ -245,8 +281,11 @@ class UCKnowledgeImporter:
         for page_id in selection.page_ids:
             ids.setdefault(page_id, None)
         ordered = [i for i in ids if i]
-        capped = max(0, len(ordered) - self.MAX_PAGES_PER_RUN)
-        return ordered[: self.MAX_PAGES_PER_RUN], capped, False
+        return _PageCollection(
+            ids=ordered[: self.MAX_PAGES_PER_RUN],
+            capped=max(0, len(ordered) - self.MAX_PAGES_PER_RUN),
+            denied_domains=denied,
+        )
 
     def _overview_domain_ids(self, selection: UCImportSelection) -> List[str]:
         if not selection.include_domain_overview:
@@ -310,8 +349,7 @@ class UCKnowledgeImporter:
         self,
         results: List[Dict[str, Any]],
         planned: int,
-        capped: int,
-        pages_off: bool,
+        collected: _PageCollection,
         cancelled: bool,
     ) -> Dict[str, Any]:
         imported = sum(1 for r in results if r["success"] and not r.get("no_op"))
@@ -324,12 +362,18 @@ class UCKnowledgeImporter:
         if failed:
             parts.append(f"{failed} failed")
         notes = []
-        if capped:
+        if collected.capped:
             notes.append(
                 f"Only the first {self.MAX_PAGES_PER_RUN} pages were imported; "
-                f"{capped} more were left out. Narrow the selection and run again."
+                f"{collected.capped} more were left out. Narrow the selection and "
+                "run again."
             )
-        if pages_off:
+        if collected.denied_domains:
+            notes.append(
+                f"Pages of {len(collected.denied_domains)} domain(s) could not be "
+                f"listed. {self.LIST_DENIED_NOTE}"
+            )
+        if collected.pages_off:
             notes.append(
                 "The Knowledge Pages API is not enabled in this workspace; "
                 "only domain overviews were imported."
@@ -345,10 +389,11 @@ class UCKnowledgeImporter:
                 "unchanged": unchanged,
                 "skipped": skipped,
                 "failed": failed,
-                "capped": capped,
+                "capped": collected.capped,
                 "planned": planned,
             },
-            "pages_available": not pages_off,
+            "pages_available": not collected.pages_off,
+            "denied_domains": collected.denied_domains,
             "cancelled": cancelled,
             "read_as": self._client.read_as,
         }

@@ -60,9 +60,20 @@ def test_modal_has_tree_page_list_options_and_states():
         'id="ucIncludeOverview"',
         'id="ucKnowledgeState"',
         'id="ucImportBtn"',
+        'id="ucPageLinks"',
+        'id="ucPageLinksCount"',
+        "Add pages by link or ID",
         'data-bs-dismiss="modal"',
     ):
         assert needle in html, needle
+
+
+def test_link_input_lives_outside_the_browse_panes_and_is_never_disabled():
+    html = _read(MODAL_HTML)
+    assert html.index('id="ucPageLinks"') > html.index('id="ucPageList"')
+    js = _read(UC_JS)
+    assert "ucPageLinks').disabled" not in js
+    assert "this.allPageIds()" in js
 
 
 def test_new_templates_have_no_inline_css_or_js():
@@ -106,8 +117,10 @@ def test_js_shows_not_enabled_and_app_identity_states():
     js = _read(UC_JS)
     assert "The Knowledge Pages API is not enabled in this workspace." in js
     assert "The Unity Catalog Domains API is not enabled in this workspace." in js
-    assert "read_as === 'app'" in js
-    assert "Read with the app identity" in js
+    assert "readAs === 'app' || readAs === 'mixed'" in js
+    assert "Some content was read with the app identity" in js
+    assert "needs domain admin rights" in js
+    assert "err.status === 403" in js
 
 
 def test_task_tracker_deep_links_uc_tasks_to_the_knowledge_store():
@@ -168,6 +181,26 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         assert.strictEqual(notes.length, 2);
         assert(notes[0].text.includes('Knowledge Pages API is not enabled'));
         assert(notes[1].text.includes('app identity'));
+
+        const mixed = UCKnowledge.availabilityNotes({ domains: 'available', pages: 'denied', read_as: 'mixed' });
+        assert(mixed[0].text.includes('needs domain admin rights'));
+        assert(mixed[0].text.includes('by link or ID'));
+        assert(mixed[1].text.includes('Some content was read with the app identity'));
+        assert(!UCKnowledge.usedAppIdentity('user'));
+
+        // Denied listing must not block page listing of other domains.
+        UCKnowledge.availability = { pages: 'denied' };
+        assert(UCKnowledge.pagesAvailable());
+        UCKnowledge.availability = { pages: 'not_enabled' };
+        assert(!UCKnowledge.pagesAvailable());
+        assert(UCKnowledge.deniedPagesHtml().includes('domain admin'));
+
+        const uuid = '0f1e2d3c-aaaa-4bbb-8ccc-1234567890ab';
+        const parsed = UCKnowledge.parseLinks(
+            `https://ws.cloud.databricks.com/discover/pages/${uuid.toUpperCase()}?o=123#x,` +
+            ` pages/${uuid}\nnot-a-page   ${'1'.repeat(8)}-2222-3333-4444-555555555555`);
+        assert.deepStrictEqual(parsed.ids, [uuid, '11111111-2222-3333-4444-555555555555']);
+        assert.strictEqual(parsed.unrecognised, 1);
 
         assert(sourceBadge('uc-page-revenue-1234abcd.md').includes('UC Page'));
         assert(sourceBadge('uc-domain-fin-fin.md').includes('UC Domain'));

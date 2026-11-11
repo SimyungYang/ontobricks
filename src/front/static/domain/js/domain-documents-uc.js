@@ -5,11 +5,17 @@
 // domain an overview document (uc-domain-*.md). Import and refresh run as
 // background tasks; this module only starts them and follows their progress.
 
+// Page ids are UUIDs; matches them inside full Discover links too.
+const UC_PAGE_UUID = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
+const UC_LIST_DENIED = 'Listing the pages of a domain needs domain admin rights in Unity Catalog. '
+    + 'Add pages by link or ID below instead; domain overviews can still be imported.';
+
 const UCKnowledge = {
     availability: null,
     currentDomainId: '',
     selectedDomains: new Map(),
     selectedPages: new Map(),
+    linkPageIds: [],
     pageRequestSeq: 0,
     running: false,
 
@@ -29,6 +35,7 @@ const UCKnowledge = {
             document.getElementById(id).addEventListener('change', () => this.reloadPages());
         });
         document.getElementById('ucIncludeOverview').addEventListener('change', () => this.updateSummary());
+        document.getElementById('ucPageLinks').addEventListener('input', e => this.onLinksInput(e.target.value));
     },
 
     // -- modal --------------------------------------------------------
@@ -37,6 +44,9 @@ const UCKnowledge = {
         if (window.isActiveVersion === false) return;
         this.selectedDomains.clear();
         this.selectedPages.clear();
+        this.linkPageIds = [];
+        document.getElementById('ucPageLinks').value = '';
+        this.renderLinkCount({ ids: [], unrecognised: 0 }, '');
         this.currentDomainId = '';
         this.setProgress(null);
         this.updateSummary();
@@ -78,16 +88,19 @@ const UCKnowledge = {
             notes.push({ kind: 'warning', icon: 'bi-slash-circle',
                 text: 'The Knowledge Pages API is not enabled in this workspace. You can still import domain overview documents.' });
         } else if (info.pages === 'denied') {
-            notes.push({ kind: 'warning', icon: 'bi-shield-lock',
-                text: 'Listing pages was denied. Unity Catalog only lists the pages of domains you administer.' });
+            notes.push({ kind: 'warning', icon: 'bi-shield-lock', text: UC_LIST_DENIED });
         }
-        if (info.read_as === 'app') notes.push(this.appIdentityNote());
+        if (this.usedAppIdentity(info.read_as)) notes.push(this.appIdentityNote());
         return notes;
+    },
+
+    usedAppIdentity(readAs) {
+        return readAs === 'app' || readAs === 'mixed';
     },
 
     appIdentityNote() {
         return { kind: 'info', icon: 'bi-person-badge',
-            text: 'Read with the app identity: your user token is not allowed to call the Knowledge APIs.' };
+            text: 'Some content was read with the app identity because your user token was not allowed to read it.' };
     },
 
     renderState(notes) {
@@ -99,8 +112,10 @@ const UCKnowledge = {
             </div>`).join('');
     },
 
+    // Only a disabled API blocks page listing; a denial on the probe domain
+    // does not mean every domain is denied, so other domains are still tried.
     pagesAvailable() {
-        return !this.availability || !['not_enabled', 'denied'].includes(this.availability.pages);
+        return !this.availability || this.availability.pages !== 'not_enabled';
     },
 
     // -- domains --------------------------------------------------------
@@ -124,7 +139,7 @@ const UCKnowledge = {
         return nodes.map(node => {
             const id = escapeHtml(node.id);
             const name = escapeHtml(node.name);
-            const hint = escapeHtml(node.subtitle || node.description || '');
+            const hint = escapeHtml([node.path || node.name, node.subtitle].filter(Boolean).join(' — '));
             const draft = node.draft ? ' <span class="badge text-bg-light border">Draft</span>' : '';
             const children = (node.children || []).length
                 ? `<ul>${this.renderNodes(node.children)}</ul>` : '';
@@ -134,7 +149,7 @@ const UCKnowledge = {
                     <input type="checkbox" class="form-check-input mt-0" data-domain-id="${id}"
                            data-domain-name="${name}" aria-label="Import all pages of ${name}">
                     <button type="button" class="uc-domain-open small" data-open-domain="${id}"
-                            data-domain-name="${name}" title="${hint || 'Show pages of ' + name}">
+                            data-domain-name="${name}" title="${hint}">
                         <i class="bi bi-folder2 me-1" aria-hidden="true"></i>${name}${draft}
                     </button>
                 </div>
@@ -182,11 +197,56 @@ const UCKnowledge = {
             const data = await this.getJSON(`/domain/documents/uc/pages?${params}`);
             if (seq !== this.pageRequestSeq) return;
             this.renderPages(data.pages || []);
-            if (data.read_as === 'app') this.renderState([this.appIdentityNote()]);
+            if (this.usedAppIdentity(data.read_as)) this.renderState([this.appIdentityNote()]);
         } catch (err) {
             if (seq !== this.pageRequestSeq) return;
-            list.innerHTML = `<div class="text-muted small"><i class="bi bi-exclamation-triangle text-warning"></i> ${escapeHtml(err.message)}</div>`;
+            list.innerHTML = err.status === 403
+                ? this.deniedPagesHtml()
+                : `<div class="text-muted small"><i class="bi bi-exclamation-triangle text-warning"></i> ${escapeHtml(err.message)}</div>`;
         }
+    },
+
+    deniedPagesHtml() {
+        return `<div class="text-muted small" data-uc-pages-denied>
+            <i class="bi bi-shield-lock me-1" aria-hidden="true"></i>${escapeHtml(UC_LIST_DENIED)}</div>`;
+    },
+
+    // -- pages by link or ID ----------------------------------------------
+
+    parseLinks(text) {
+        const ids = [];
+        let unrecognised = 0;
+        String(text || '').split(/[\s,]+/).filter(Boolean).forEach(token => {
+            const found = token.match(UC_PAGE_UUID);
+            if (found) ids.push(found[found.length - 1].toLowerCase());
+            else unrecognised += 1;
+        });
+        return { ids: Array.from(new Set(ids)), unrecognised };
+    },
+
+    onLinksInput(text) {
+        const parsed = this.parseLinks(text);
+        this.linkPageIds = parsed.ids;
+        this.renderLinkCount(parsed, text);
+        this.updateSummary();
+    },
+
+    renderLinkCount(parsed, text) {
+        const el = document.getElementById('ucPageLinksCount');
+        if (!String(text || '').trim()) {
+            el.textContent = 'Reading a page you know works without domain admin rights.';
+            return;
+        }
+        const n = parsed.ids.length;
+        let msg = `${n} page${n === 1 ? '' : 's'} found`;
+        if (parsed.unrecognised) {
+            msg += `, ${parsed.unrecognised} entr${parsed.unrecognised === 1 ? 'y' : 'ies'} not recognised`;
+        }
+        el.textContent = msg;
+    },
+
+    allPageIds() {
+        return Array.from(new Set([...this.selectedPages.keys(), ...this.linkPageIds]));
     },
 
     renderPages(pages) {
@@ -225,7 +285,7 @@ const UCKnowledge = {
 
     updateSummary() {
         const domains = this.selectedDomains.size;
-        const pages = this.selectedPages.size;
+        const pages = this.allPageIds().length;
         const parts = [];
         if (domains) parts.push(`${domains} domain${domains === 1 ? '' : 's'}`);
         if (pages) parts.push(`${pages} page${pages === 1 ? '' : 's'}`);
@@ -242,7 +302,7 @@ const UCKnowledge = {
         if (window.isActiveVersion === false || this.running) return;
         const payload = {
             domain_ids: Array.from(this.selectedDomains.keys()),
-            page_ids: Array.from(this.selectedPages.keys()),
+            page_ids: this.allPageIds(),
             include_subdomains: document.getElementById('ucIncludeSubdomains').checked,
             include_drafts: document.getElementById('ucIncludeDrafts').checked,
             include_domain_overview: document.getElementById('ucIncludeOverview').checked,
@@ -301,8 +361,8 @@ const UCKnowledge = {
         const summary = result || {};
         const failed = (summary.counts || {}).failed || 0;
         showNotification(`${label} from UC: ${summary.message || 'done'}`, failed ? 'warning' : 'success');
-        if (summary.read_as === 'app') {
-            showNotification('Unity Catalog was read with the app identity, not your user token.', 'info');
+        if (this.usedAppIdentity(summary.read_as)) {
+            showNotification('Some content was read with the app identity, not your user token.', 'info');
         }
     },
 
@@ -341,7 +401,9 @@ const UCKnowledge = {
         let data = {};
         try { data = await resp.json(); } catch (_) { data = {}; }
         if (!resp.ok || data.success === false) {
-            throw new Error(data.message || data.detail || `HTTP ${resp.status}`);
+            const err = new Error(data.message || data.detail || `HTTP ${resp.status}`);
+            err.status = resp.status;
+            throw err;
         }
         return data;
     },

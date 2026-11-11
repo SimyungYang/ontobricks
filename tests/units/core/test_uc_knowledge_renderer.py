@@ -46,9 +46,46 @@ def test_empty_title_falls_back_to_untitled():
     assert UCKnowledgeRenderer.slug("///") == "untitled"
 
 
-def test_domain_filename_uses_domain_id():
-    domain = {"name": "domains/finance-01", "domain_id": "finance-01"}
-    assert UCKnowledgeRenderer.domain_filename(domain) == "uc-domain-finance-01-finance0.md"
+LIVE_DOMAIN = {
+    "name": "domains/4c1d2e3f-0000-4000-8000-000000000001",
+    "domain_id": "4c1d2e3f-0000-4000-8000-000000000001",
+    "tag_key": "7-Eleven Loyalty/Membership",
+    "subtitle": "Members and points",
+    "description": "Loyalty programme concepts.",
+    "icon": {"name": "ADDRESS_BOOK", "color": "#00AA00"},
+    "parent_domain_id": "9a8b7c6d-0000-4000-8000-000000000002",
+    "effective_draft": False,
+    "business_owner_ids": [1],
+    "technical_owner_ids": [],
+}
+
+
+def test_domain_label_is_last_tag_key_segment():
+    assert UCKnowledgeRenderer.domain_label(LIVE_DOMAIN) == "Membership"
+    assert UCKnowledgeRenderer.domain_tag_path(LIVE_DOMAIN) == [
+        "7-Eleven Loyalty",
+        "Membership",
+    ]
+
+
+def test_domain_label_falls_back_to_subtitle_then_id():
+    no_tag = {**LIVE_DOMAIN, "tag_key": ""}
+    assert UCKnowledgeRenderer.domain_label(no_tag) == "Members and points"
+    assert UCKnowledgeRenderer.domain_label({"domain_id": "d1"}) == "d1"
+
+
+def test_domain_filename_uses_tag_key_label_and_id8():
+    assert UCKnowledgeRenderer.domain_filename(LIVE_DOMAIN) == "uc-domain-membership-4c1d2e3f.md"
+
+
+def test_domain_overview_title_and_path_come_from_tag_key():
+    path = UCDomainTree([LIVE_DOMAIN]).path(LIVE_DOMAIN["domain_id"])
+    text = UCKnowledgeRenderer.render_domain(LIVE_DOMAIN, path, [], [], False)
+    meta = UCKnowledgeRenderer.parse_front_matter(text)
+    assert meta["title"] == "Membership"
+    assert meta["domain_path"] == "7-Eleven Loyalty > Membership"
+    assert meta["tag_key"] == "7-Eleven Loyalty/Membership"
+    assert "# Membership (Unity Catalog domain)" in text
 
 
 def test_is_uc_document_matches_only_imported_markdown():
@@ -147,6 +184,15 @@ def test_domain_overview_explains_missing_page_index():
         {"domain_id": "fin"}, ["fin"], [], None, False, "Pages API off."
     )
     assert "## Pages\n\nPages API off." in text
+
+
+def test_domain_tree_nodes_use_tag_key_labels_and_paths():
+    parent = {"domain_id": "p", "tag_key": "XLSMART"}
+    child = {"domain_id": "c", "tag_key": "XLSMART/Product & Device", "parent_domain_id": "p"}
+    nodes = UCDomainTree([parent, child]).to_nodes()
+    assert nodes[0]["name"] == "XLSMART"
+    assert nodes[0]["children"][0]["name"] == "Product & Device"
+    assert nodes[0]["children"][0]["path"] == "XLSMART > Product & Device"
 
 
 def test_domain_tree_builds_paths_children_and_nested_nodes():

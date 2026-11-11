@@ -122,6 +122,9 @@ Mapping and the business-rules generator read these documents like any upload.
 - **Import from UC Pages** (section header) opens a picker.
   - Left: the UC domain tree. Tick a domain to import all of its pages.
   - Right: the pages of the domain you click. Tick single pages to import them.
+  - **Add pages by link or ID**: paste page links copied from Discover or page
+    IDs, one per line or separated by commas or spaces. The picker shows how
+    many pages it recognised. This works even when you cannot browse a domain.
   - Options: include subdomains, include draft pages (published only by
     default), and add a domain overview document.
   - The import runs in the background (Task Tracker) and imports at most
@@ -135,8 +138,11 @@ Mapping and the business-rules generator read these documents like any upload.
 
 | Document | File name | Content |
 |---|---|---|
-| UC page | `uc-page-<title>-<id8>.md` | Front matter (page, domain path, synonyms, description, state, update time, linked assets) and the page body |
+| UC page | `uc-page-<title>-<id8>.md` | Front matter (page, domain path, synonyms, description, state, update time) and the page body |
 | UC domain | `uc-domain-<name>-<id8>.md` | Description, owners, parent and subdomains, tag key, and an index of its pages |
+
+Domains are labelled by the last segment of their tag key (for example
+`Retail/Loyalty` is shown as **Loyalty**, with `Retail > Loyalty` as its path).
 
 Example page document:
 
@@ -148,8 +154,6 @@ title: "Net Revenue"
 domain_path: "Corporate > Finance"
 synonyms: ["sales", "turnover"]
 state: "PUBLISHED"
-source_assets:
-  - "UC table main.finance.revenue"
 ---
 
 # Net Revenue
@@ -162,12 +166,16 @@ Net revenue is gross sales minus returns and discounts.
 > - The UC Knowledge Pages and Domains APIs are in Beta. When the Pages API is
 >   not enabled in the workspace, the picker says so and only domain overviews
 >   can be imported.
-> - OntoBricks reads UC with your user token first. Databricks Apps user scopes
->   do not cover these APIs yet, so when your token is refused OntoBricks reads
->   with the app identity and shows a note.
-> - Unity Catalog only lists the pages of domains the reader administers.
-> - Linked assets are best-effort: if they cannot be listed, documents are
->   imported without them.
+> - OntoBricks tries your user token first on every call. When Unity Catalog
+>   refuses it (Databricks Apps user scopes do not cover these APIs yet, or you
+>   lack the right on that call), only that call is retried with the app
+>   identity, and the picker notes that some content was read with the app
+>   identity.
+> - **Listing the pages of a domain needs domain admin rights.** Reading one
+>   page you know only needs read access to the page. If listing is denied,
+>   add the pages by link or ID; domain overviews can still be imported.
+> - Related and source assets of a page are **not imported yet**: the Pages
+>   API has no call to list a page's asset links.
 
 ## Application Workflow
 

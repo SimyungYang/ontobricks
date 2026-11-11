@@ -8,16 +8,17 @@ the documented REST endpoints directly:
 * ``GET /api/2.0/knowledge/pages/{id}/asset-link-categories/{category}/asset-links``
   (not documented as a list call, so it is best-effort)
 
-Credentials are tried in order. In a Databricks App the first one is the
-end user's forwarded token and the second the app service principal: a
-401/403 from the user token (Apps user scopes do not cover these APIs)
-switches to the next identity for the rest of the client's life, and
-:attr:`read_as` reports which identity actually answered.
+Credentials are tried in order on every call. In a Databricks App the first
+one is the end user's forwarded token and the second the app service
+principal: a 401/403 from the user token (Apps user scopes do not cover these
+APIs, and listing a domain's pages needs domain admin rights) makes only that
+call retry with the app identity. :attr:`read_as` reports which identities
+actually answered (``"user"``, ``"app"`` or ``"mixed"``).
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import requests
 
@@ -56,6 +57,7 @@ class UCKnowledgeClient:
 
     IDENTITY_USER = "user"
     IDENTITY_APP = "app"
+    IDENTITY_MIXED = "mixed"
     PAGE_SIZE = 100
     MAX_LIST_REQUESTS = 200
     ASSET_LINK_CATEGORIES = ("SOURCE", "RELATED_ASSETS")
@@ -74,7 +76,7 @@ class UCKnowledgeClient:
             raise ValidationError("No Databricks credentials for the Knowledge API")
         self._host = (host or "").rstrip("/")
         self._credentials: List[Credential] = list(credentials)
-        self._active = 0
+        self._answered: Set[str] = set()
         self._timeout = timeout
         self._http = http or requests
 
@@ -97,8 +99,15 @@ class UCKnowledgeClient:
 
     @property
     def read_as(self) -> str:
-        """Identity (``"user"`` or ``"app"``) that served the latest calls."""
-        return self._credentials[self._active][0]
+        """Identities that answered so far: ``"user"``, ``"app"`` or ``"mixed"``.
+
+        Before any successful call it is the first identity that will be tried.
+        """
+        if len(self._answered) > 1:
+            return self.IDENTITY_MIXED
+        if self._answered:
+            return next(iter(self._answered))
+        return self._credentials[0][0]
 
     # -- domains -----------------------------------------------------
 
@@ -226,12 +235,18 @@ class UCKnowledgeClient:
     ) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         token: Optional[str] = None
+        identity = 0
         for _ in range(self.MAX_LIST_REQUESTS):
             query = {**params, "page_size": self.PAGE_SIZE}
             if token:
                 query["page_token"] = token
-            data = self._get(
-                path, query, api=api, list_call=True, allow_fallback=allow_fallback
+            data, identity = self._request(
+                path,
+                query,
+                api=api,
+                list_call=True,
+                allow_fallback=allow_fallback,
+                start=identity,
             )
             items.extend(data.get(key) or [])
             token = data.get("next_page_token")
@@ -254,17 +269,38 @@ class UCKnowledgeClient:
         list_call: bool = False,
         allow_fallback: bool = True,
     ) -> Dict[str, Any]:
-        """GET one resource, switching identity on 401/403 when allowed.
+        """GET one resource; see :meth:`_request` for the identity rules."""
+        data, _ = self._request(
+            path, params, api=api, list_call=list_call, allow_fallback=allow_fallback
+        )
+        return data
 
-        ``allow_fallback=False`` keeps best-effort calls (asset links) from
-        moving the whole client onto the app identity.
+    def _request(
+        self,
+        path: str,
+        params: Dict[str, Any],
+        *,
+        api: str,
+        list_call: bool = False,
+        allow_fallback: bool = True,
+        start: int = 0,
+    ) -> Tuple[Dict[str, Any], int]:
+        """GET with per-call identity fallback; returns ``(body, identity index)``.
+
+        Every call starts with the first identity (the user token) and moves
+        to the next one only for this call after a 401/403, so a denied page
+        list never stops later page reads from using the user token.
+        ``allow_fallback=False`` (asset links) never uses the app identity.
+        ``start`` pins later pages of one paginated list to the identity that
+        answered its first page.
         """
+        index = start
         while True:
-            identity, provider = self._credentials[self._active]
+            identity, provider = self._credentials[index]
             try:
-                return self._get_once(path, params, provider, api, list_call)
+                data = self._get_once(path, params, provider, api, list_call)
             except _AuthRejected as rejected:
-                last = self._active + 1 >= len(self._credentials)
+                last = index + 1 >= len(self._credentials)
                 if last or not allow_fallback:
                     raise AuthorizationError(
                         "Unity Catalog denied access to this Knowledge resource",
@@ -274,9 +310,12 @@ class UCKnowledgeClient:
                     "UC knowledge read as %s rejected (HTTP %s); retrying as %s",
                     identity,
                     rejected.status,
-                    self._credentials[self._active + 1][0],
+                    self._credentials[index + 1][0],
                 )
-                self._active += 1
+                index += 1
+                continue
+            self._answered.add(identity)
+            return data, index
 
     def _get_once(
         self,

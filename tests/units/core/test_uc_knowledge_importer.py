@@ -26,7 +26,17 @@ FOLDER, VERSION = "sales", "1"
 class FakeUCClient:
     """In-memory stand-in for UCKnowledgeClient (same public surface)."""
 
-    def __init__(self, domains=None, pages=None, *, pages_enabled=True, links=None):
+    LIST_KEYS = ("display_name", "domain", "name", "state", "update_time")
+
+    def __init__(
+        self,
+        domains=None,
+        pages=None,
+        *,
+        pages_enabled=True,
+        links=None,
+        list_denied=False,
+    ):
         self.domains: Dict[str, Dict[str, Any]] = {
             d["domain_id"]: copy.deepcopy(d) for d in domains or []
         }
@@ -35,8 +45,10 @@ class FakeUCClient:
         }
         self.pages_enabled = pages_enabled
         self.links = links
+        self.list_denied = list_denied
         self.read_as = "user"
         self.page_gets: List[str] = []
+        self.link_calls = 0
 
     @staticmethod
     def _bare(value: str) -> str:
@@ -64,9 +76,12 @@ class FakeUCClient:
     def list_pages(self, domain_id, state=None):
         if not self.pages_enabled:
             raise UCKnowledgeUnavailableError("pages")
+        if self.list_denied:
+            raise AuthorizationError("needs domain admin")
         subtree = self._subtree(self._bare(domain_id))
+        # The live list returns page metadata only (no body / description).
         return [
-            {k: v for k, v in p.items() if k != "body"}
+            {k: p[k] for k in self.LIST_KEYS if k in p}
             for p in self.pages.values()
             if self._bare(p["domain"]) in subtree and (state is None or p["state"] == state)
         ]
@@ -82,12 +97,19 @@ class FakeUCClient:
         return dict(page)
 
     def list_asset_links(self, page_id, category):
+        self.link_calls += 1
         if self.links is None:
-            raise NotFoundError("no list endpoint")
+            # Live workspaces answer 404 "No API found for ..." on a list call.
+            raise UCKnowledgeUnavailableError("pages")
         return self.links.get(category, [])
 
 
-def _page(pid: str, title: str, domain: str = "fin", state: str = "PUBLISHED", body="Body"):
+FIN = "0f1e2d3c-0000-4000-8000-000000000001"
+AP = "a9b8c7d6-0000-4000-8000-000000000002"
+
+
+def _page(pid: str, title: str, domain: str = FIN, state: str = "PUBLISHED", body="Body"):
+    """GET /knowledge/pages/{id} shape (the list call returns a subset)."""
     return {
         "name": f"pages/{pid}",
         "display_name": title,
@@ -95,19 +117,42 @@ def _page(pid: str, title: str, domain: str = "fin", state: str = "PUBLISHED", b
         "body": body,
         "state": state,
         "description": f"{title} description",
+        "synonyms": [],
+        "owner_ids": ["123"],
+        "create_time": "2026-10-01T00:00:00Z",
         "update_time": "2026-11-01T00:00:00Z",
     }
 
 
+def _domain(domain_id: str, tag_key: str, parent: str = "", **extra):
+    """Live Domain shape: no display name; ``tag_key`` is the human path."""
+    return {
+        "name": f"domains/{domain_id}",
+        "domain_id": domain_id,
+        "tag_key": tag_key,
+        "parent_domain_id": parent or None,
+        "effective_draft": False,
+        "icon": {"name": "ADDRESS_BOOK", "color": "#123456"},
+        "business_owner_ids": [],
+        "technical_owner_ids": [],
+        **extra,
+    }
+
+
 DOMAINS = [
-    {"name": "domains/fin", "domain_id": "fin", "description": "Finance"},
-    {"name": "domains/ap", "domain_id": "ap", "parent_domain_id": "fin"},
+    _domain(FIN, "Finance", description="Finance"),
+    _domain(AP, "Finance/Accounts Payable", parent=FIN),
 ]
+PA = "aaaaaaaa-0000-4000-8000-00000000000a"
+PB = "bbbbbbbb-0000-4000-8000-00000000000b"
+PC = "cccccccc-0000-4000-8000-00000000000c"
 PAGES = [
-    _page("aaaaaaaa-1", "Revenue"),
-    _page("bbbbbbbb-2", "Invoice", domain="ap"),
-    _page("cccccccc-3", "Accrual", state="DRAFT"),
+    _page(PA, "Revenue"),
+    _page(PB, "Invoice", domain=AP),
+    _page(PC, "Accrual", state="DRAFT"),
 ]
+F_FIN = "uc-domain-finance-0f1e2d3c.md"
+F_AP = "uc-domain-accounts-payable-a9b8c7d6.md"
 
 
 def _setup(client: Optional[FakeUCClient] = None):
@@ -137,14 +182,32 @@ def test_selection_normalises_resource_names_and_dedupes():
     assert sel.domain_ids == ("fin",) and sel.page_ids == ("p1",)
 
 
+def test_selection_extracts_page_uuid_from_discover_links():
+    link = f"https://ws.cloud.databricks.com/discover/domains/{FIN}/pages/{PA.upper()}?o=123#x"
+    sel = UCImportSelection.from_payload({"page_ids": [link, f"pages/{PA}", PA]})
+    assert sel.page_ids == (PA,)
+
+
+def test_selection_falls_back_to_last_path_segment_without_uuid():
+    sel = UCImportSelection.from_payload({"page_ids": ["https://x/pages/abc_123?o=1"]})
+    assert sel.page_ids == ("abc_123",)
+
+
+def test_selection_rejects_unrecognised_entries_and_lists_them():
+    with pytest.raises(ValidationError) as exc:
+        UCImportSelection.from_payload({"page_ids": [PA, "not a page!", "pages/%%%"]})
+    assert "not a page!" in exc.value.message
+    assert "pages/%%%" in exc.value.message
+
+
 def test_import_domain_writes_published_pages_and_overviews():
     importer, service, _ = _setup()
 
-    summary = importer.import_selection(UCImportSelection(domain_ids=("fin",)))
+    summary = importer.import_selection(UCImportSelection(domain_ids=(FIN,)))
 
     assert _names(service) == [
-        "uc-domain-ap-ap.md",
-        "uc-domain-fin-fin.md",
+        F_AP,
+        F_FIN,
         "uc-page-invoice-bbbbbbbb.md",
         "uc-page-revenue-aaaaaaaa.md",
     ]
@@ -154,11 +217,11 @@ def test_import_domain_writes_published_pages_and_overviews():
 
 def test_page_document_carries_domain_path_and_body():
     importer, service, _ = _setup()
-    importer.import_selection(UCImportSelection(domain_ids=("fin",)))
+    importer.import_selection(UCImportSelection(domain_ids=(FIN,)))
 
     text = _text(service, "uc-page-invoice-bbbbbbbb.md")
     meta = UCKnowledgeRenderer.parse_front_matter(text)
-    assert meta["domain_path"] == "fin > ap"
+    assert meta["domain_path"] == "Finance > Accounts Payable"
     assert text.rstrip().endswith("Body")
 
 
@@ -166,10 +229,10 @@ def test_without_subdomains_only_direct_pages_and_selected_overview():
     importer, service, _ = _setup()
 
     importer.import_selection(
-        UCImportSelection(domain_ids=("fin",), include_subdomains=False)
+        UCImportSelection(domain_ids=(FIN,), include_subdomains=False)
     )
 
-    assert _names(service) == ["uc-domain-fin-fin.md", "uc-page-revenue-aaaaaaaa.md"]
+    assert _names(service) == [F_FIN, "uc-page-revenue-aaaaaaaa.md"]
 
 
 def test_include_drafts_imports_draft_pages():
@@ -177,7 +240,7 @@ def test_include_drafts_imports_draft_pages():
 
     importer.import_selection(
         UCImportSelection(
-            domain_ids=("fin",), include_drafts=True, include_domain_overview=False
+            domain_ids=(FIN,), include_drafts=True, include_domain_overview=False
         )
     )
 
@@ -187,7 +250,7 @@ def test_include_drafts_imports_draft_pages():
 def test_explicit_draft_page_is_skipped_when_drafts_are_off():
     importer, service, _ = _setup()
 
-    summary = importer.import_selection(UCImportSelection(page_ids=("cccccccc-3",)))
+    summary = importer.import_selection(UCImportSelection(page_ids=(PC,)))
 
     assert _names(service) == []
     assert summary["counts"]["skipped"] == 1
@@ -196,7 +259,7 @@ def test_explicit_draft_page_is_skipped_when_drafts_are_off():
 
 def test_reimport_is_a_no_op():
     importer, service, _ = _setup()
-    selection = UCImportSelection(domain_ids=("fin",))
+    selection = UCImportSelection(domain_ids=(FIN,))
     importer.import_selection(selection)
 
     summary = UCKnowledgeImporter(
@@ -215,11 +278,11 @@ def test_reimport_is_a_no_op():
 
 def test_renamed_page_keeps_its_original_filename():
     importer, service, client = _setup()
-    importer.import_selection(UCImportSelection(page_ids=("aaaaaaaa-1",)))
-    client.pages["aaaaaaaa-1"]["display_name"] = "Net Revenue"
+    importer.import_selection(UCImportSelection(page_ids=(PA,)))
+    client.pages[PA]["display_name"] = "Net Revenue"
 
     UCKnowledgeImporter(client, service, FOLDER, VERSION).import_selection(
-        UCImportSelection(page_ids=("aaaaaaaa-1",))
+        UCImportSelection(page_ids=(PA,))
     )
 
     assert _names(service) == ["uc-page-revenue-aaaaaaaa.md"]
@@ -231,7 +294,7 @@ def test_page_cap_limits_a_run_and_reports_the_rest(monkeypatch):
     importer, service, _ = _setup()
 
     summary = importer.import_selection(
-        UCImportSelection(domain_ids=("fin",), include_domain_overview=False)
+        UCImportSelection(domain_ids=(FIN,), include_domain_overview=False)
     )
 
     assert summary["counts"]["capped"] == 1
@@ -252,12 +315,12 @@ def test_pages_api_off_still_imports_domain_overviews():
     importer, service, _ = _setup(FakeUCClient(DOMAINS, PAGES, pages_enabled=False))
 
     summary = importer.import_selection(
-        UCImportSelection(domain_ids=("fin",), include_subdomains=False)
+        UCImportSelection(domain_ids=(FIN,), include_subdomains=False)
     )
 
-    assert _names(service) == ["uc-domain-fin-fin.md"]
+    assert _names(service) == [F_FIN]
     assert summary["pages_available"] is False
-    assert "Knowledge Pages API not enabled" in _text(service, "uc-domain-fin-fin.md")
+    assert "Knowledge Pages API not enabled" in _text(service, F_FIN)
 
 
 def test_pages_api_off_without_overviews_raises_unavailable():
@@ -265,7 +328,7 @@ def test_pages_api_off_without_overviews_raises_unavailable():
 
     with pytest.raises(UCKnowledgeUnavailableError):
         importer.import_selection(
-            UCImportSelection(domain_ids=("fin",), include_domain_overview=False)
+            UCImportSelection(domain_ids=(FIN,), include_domain_overview=False)
         )
 
 
@@ -273,7 +336,7 @@ def test_asset_links_are_rendered_when_listable():
     links = {"SOURCE": [{"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "main.f.rev"}]}
     importer, service, _ = _setup(FakeUCClient(DOMAINS, PAGES, links=links))
 
-    importer.import_selection(UCImportSelection(page_ids=("aaaaaaaa-1",)))
+    importer.import_selection(UCImportSelection(page_ids=(PA,)))
 
     meta = UCKnowledgeRenderer.parse_front_matter(
         _text(service, "uc-page-revenue-aaaaaaaa.md")
@@ -281,12 +344,77 @@ def test_asset_links_are_rendered_when_listable():
     assert meta["source_assets"] == ["UC table main.f.rev"]
 
 
+def test_missing_asset_link_api_is_tried_once_per_run_and_stays_quiet():
+    client = FakeUCClient(DOMAINS, PAGES)
+    importer, service, _ = _setup(client)
+
+    summary = importer.import_selection(
+        UCImportSelection(domain_ids=(FIN,), include_domain_overview=False)
+    )
+
+    assert client.link_calls == 1
+    assert summary["counts"]["failed"] == 0
+    meta = UCKnowledgeRenderer.parse_front_matter(
+        _text(service, "uc-page-revenue-aaaaaaaa.md")
+    )
+    assert "source_assets" not in meta
+
+
+def test_denied_page_listing_keeps_domain_overviews_and_explains():
+    importer, service, _ = _setup(FakeUCClient(DOMAINS, PAGES, list_denied=True))
+
+    summary = importer.import_selection(
+        UCImportSelection(domain_ids=(FIN,), include_subdomains=False)
+    )
+
+    assert _names(service) == [F_FIN]
+    assert summary["denied_domains"] == [FIN]
+    assert "needs domain admin rights" in summary["message"]
+    assert "listing pages needs domain admin rights" in _text(service, F_FIN)
+
+
+def test_denied_page_listing_still_imports_pages_added_by_id():
+    importer, service, _ = _setup(FakeUCClient(DOMAINS, PAGES, list_denied=True))
+
+    importer.import_selection(
+        UCImportSelection(
+            domain_ids=(FIN,), page_ids=(PA,), include_domain_overview=False
+        )
+    )
+
+    assert _names(service) == ["uc-page-revenue-aaaaaaaa.md"]
+
+
+def test_denied_page_listing_with_nothing_else_raises_authorization_error():
+    importer, _, _ = _setup(FakeUCClient(DOMAINS, PAGES, list_denied=True))
+
+    with pytest.raises(AuthorizationError) as exc:
+        importer.import_selection(
+            UCImportSelection(domain_ids=(FIN,), include_domain_overview=False)
+        )
+
+    assert "add pages by link or ID" in exc.value.message
+
+
+def test_page_domain_path_is_fetched_when_the_domain_list_hides_it():
+    client = FakeUCClient(DOMAINS, PAGES)
+    client.list_domains = lambda: []
+    importer, service, _ = _setup(client)
+
+    importer.import_selection(UCImportSelection(page_ids=(PB,)))
+
+    meta = UCKnowledgeRenderer.parse_front_matter(
+        _text(service, "uc-page-invoice-bbbbbbbb.md")
+    )
+    assert meta["domain_path"] == "Finance > Accounts Payable"
+
+
 def test_progress_and_cancel_callbacks():
     importer, service, _ = _setup()
     seen = []
 
     summary = importer.import_selection(
-        UCImportSelection(domain_ids=("fin",)),
+        UCImportSelection(domain_ids=(FIN,)),
         on_progress=lambda done, total, name: seen.append((done, total)),
         is_cancelled=lambda: len(seen) >= 2,
     )
@@ -308,7 +436,7 @@ def test_non_uc_documents_are_ignored_by_the_index():
 
 def _imported():
     importer, service, client = _setup()
-    importer.import_selection(UCImportSelection(domain_ids=("fin",)))
+    importer.import_selection(UCImportSelection(domain_ids=(FIN,)))
     fresh = UCKnowledgeImporter(client, service, FOLDER, VERSION)
     return UCKnowledgeRefresher(fresh), service, client
 
@@ -329,7 +457,7 @@ def test_refresh_without_changes_reports_unchanged():
 
 def test_refresh_updates_changed_page_in_place():
     refresher, service, client = _imported()
-    client.pages["aaaaaaaa-1"]["body"] = "New definition"
+    client.pages[PA]["body"] = "New definition"
 
     summary = refresher.refresh()
 
@@ -339,18 +467,18 @@ def test_refresh_updates_changed_page_in_place():
 
 def test_refresh_removes_deleted_pages_and_domains():
     refresher, service, client = _imported()
-    del client.pages["bbbbbbbb-2"]
-    del client.domains["ap"]
+    del client.pages[PB]
+    del client.domains[AP]
 
     summary = refresher.refresh()
 
     assert summary["counts"]["removed"] == 2
-    assert _names(service) == ["uc-domain-fin-fin.md", "uc-page-revenue-aaaaaaaa.md"]
+    assert _names(service) == [F_FIN, "uc-page-revenue-aaaaaaaa.md"]
 
 
 def test_refresh_removes_published_page_moved_back_to_draft():
     refresher, service, client = _imported()
-    client.pages["aaaaaaaa-1"]["state"] = "DRAFT"
+    client.pages[PA]["state"] = "DRAFT"
 
     summary = refresher.refresh()
 

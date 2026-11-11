@@ -389,8 +389,9 @@ Markdown document per page (plus optional domain overviews) through the same
 change. Import and refresh run as TaskManager jobs.
 
 > **Code detail** — `UCKnowledgeClient` (pagination, "API not enabled" mapped
-> to `UCKnowledgeUnavailableError`, forwarded user token first and app service
-> principal on 401/403), `UCKnowledgeRenderer` (front matter with the
+> to `UCKnowledgeUnavailableError`, forwarded user token first on every call and
+> the app service principal for that call only on 401/403; `read_as` is
+> `user` / `app` / `mixed`), `UCKnowledgeRenderer` (front matter with the
 > `uc_resource` name, filenames), `UCKnowledgeImporter` (selection, 500-page
 > cap) and `UCKnowledgeRefresher` (update / remove on 404 or back-to-draft).
 > Routes: `GET /domain/documents/uc/{availability,domains,pages}`,

@@ -13,7 +13,7 @@ from back.core.databricks.request_identity import (
     reset_request_identity,
     set_request_identity,
 )
-from back.core.errors import ValidationError
+from back.core.errors import AuthorizationError, ValidationError
 from back.core.databricks.knowledge import UCKnowledgeUnavailableError
 from shared.fastapi import main as app_main
 
@@ -110,6 +110,35 @@ async def test_import_starts_background_task(ctx):
     kwargs = ctx.manager.run_background_task.call_args.kwargs
     assert kwargs["task_type"] == "knowledge_store_uc_import"
     assert kwargs["target"] is routes._run_uc_knowledge_task
+
+
+@pytest.mark.asyncio
+async def test_import_accepts_page_links_and_rejects_garbage(ctx):
+    uuid = "0f1e2d3c-aaaa-4bbb-8ccc-1234567890ab"
+    link = f"https://ws/discover/pages/{uuid}?o=1#x"
+
+    result = await routes.import_uc_knowledge(
+        _Request({"page_ids": [link]}), ctx.session, ctx.settings
+    )
+    assert result["task_id"] == "task-1"
+
+    with pytest.raises(ValidationError) as exc:
+        await routes.import_uc_knowledge(
+            _Request({"page_ids": ["no such page!"]}), ctx.session, ctx.settings
+        )
+    assert "no such page!" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_pages_route_surfaces_denied_listing_as_403(ctx):
+    def _denied(*_a):
+        raise AuthorizationError("denied")
+
+    ctx.client.browse_pages = _denied
+
+    with pytest.raises(AuthorizationError) as exc:
+        await routes.list_uc_pages("fin", False, True, ctx.session, ctx.settings)
+    assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio

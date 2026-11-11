@@ -88,10 +88,24 @@ class UCKnowledgeRenderer:
     # -- labels ----------------------------------------------------------
 
     @staticmethod
-    def domain_label(domain: Dict[str, Any]) -> str:
-        """Human label of a domain (``display_name`` when present, else its id)."""
+    def domain_tag_path(domain: Dict[str, Any]) -> List[str]:
+        """Hierarchy segments of a domain's ``tag_key`` (``"A/B"`` -> ``[A, B]``)."""
+        parts = str(domain.get("tag_key") or "").split("/")
+        return [part.strip() for part in parts if part.strip()]
+
+    @classmethod
+    def domain_label(cls, domain: Dict[str, Any]) -> str:
+        """Human label of a domain.
+
+        UC domains have no display-name field; ``tag_key`` is the human,
+        ``/``-separated hierarchical name, so its last segment is the label.
+        Falls back to ``subtitle``, then the domain id.
+        """
+        segments = cls.domain_tag_path(domain)
+        if segments:
+            return segments[-1]
         return str(
-            domain.get("display_name")
+            domain.get("subtitle")
             or domain.get("domain_id")
             or str(domain.get("name", "")).rsplit("/", 1)[-1]
             or "domain"
