@@ -15,8 +15,14 @@ from back.core.databricks import (
     DocumentExtractor,
     DocumentParseService,
     ParseStatus,
+    UCDomainTree,
+    UCImportSelection,
+    UCKnowledgeClient,
+    UCKnowledgeImporter,
+    UCKnowledgeRefresher,
     is_databricks_app,
 )
+from back.core.databricks.request_identity import get_request_identity
 from back.core.errors import (
     InfrastructureError,
     NotFoundError,
@@ -26,6 +32,7 @@ from back.core.errors import (
 from back.core.helpers import (
     get_databricks_client,
     resolve_warehouse_id,
+    run_blocking,
 )
 from back.core.logging import get_logger
 from back.core.task_manager import get_task_manager
@@ -1297,3 +1304,145 @@ async def preview_document(
     except Exception as e:
         logger.exception("Preview document failed: %s", e)
         raise InfrastructureError("Preview document failed", detail=str(e))
+
+
+# ===========================================
+# Knowledge Store — Unity Catalog Pages and Domains
+# ===========================================
+
+
+def _make_uc_knowledge_client(domain: Any, settings: Settings) -> UCKnowledgeClient:
+    """UC Knowledge client for the caller: user token first, app SP fallback.
+
+    ``DatabricksAuth.get_auth_headers`` prefers the app service principal in
+    App mode, so the forwarded user token is passed explicitly here.
+    """
+    client = get_databricks_client(domain, settings)
+    if client is None:
+        raise ValidationError("Databricks connection is not configured")
+    return UCKnowledgeClient.for_caller(
+        client.auth, get_request_identity().user_token
+    )
+
+
+def _make_uc_knowledge_importer(
+    domain: Any, settings: Settings
+) -> UCKnowledgeImporter:
+    folder, version = _resolve_document_scope(domain)
+    if not folder:
+        raise ValidationError("Domain not saved to the registry")
+    return UCKnowledgeImporter(
+        _make_uc_knowledge_client(domain, settings),
+        _make_document_parse_service(domain, settings),
+        folder,
+        version,
+    )
+
+
+def _run_uc_knowledge_task(task: Any, run: Any, label: str) -> None:
+    """Background worker for UC import / refresh runs (progress + summary)."""
+    manager = get_task_manager()
+    manager.start_task(task.id, message=f"{label}...")
+
+    def _progress(done: int, total: int, name: str) -> None:
+        percent = int(done * 100 / total) if total else 100
+        manager.update_progress(task.id, percent, f"{label}: {done}/{total} ({name})")
+
+    try:
+        summary = run(_progress, lambda: manager.is_cancelled(task.id))
+    except OntoBricksError as exc:
+        manager.fail_task(task.id, exc.message)
+        return
+    except Exception as exc:
+        logger.exception("%s failed: %s", label, exc)
+        manager.fail_task(task.id, f"{label} failed")
+        return
+    if not manager.is_cancelled(task.id):
+        manager.complete_task(task.id, result=summary, message=summary["message"])
+
+
+def _schedule_uc_knowledge_task(name: str, task_type: str, run: Any) -> str:
+    task = get_task_manager().run_background_task(
+        name=name,
+        task_type=task_type,
+        target=_run_uc_knowledge_task,
+        run=run,
+        label=name,
+        steps=[{"name": name, "description": "Reading Unity Catalog"}],
+    )
+    return task.id
+
+
+@router.get("/documents/uc/availability")
+async def uc_knowledge_availability(
+    session_mgr: SessionManager = Depends(get_session_manager),
+    settings: Settings = Depends(get_settings),
+):
+    """Probe the UC Domains / Knowledge Pages APIs for the caller."""
+    client = _make_uc_knowledge_client(get_domain(session_mgr), settings)
+    return {"success": True, **(await run_blocking(client.probe))}
+
+
+@router.get("/documents/uc/domains")
+async def list_uc_domains(
+    session_mgr: SessionManager = Depends(get_session_manager),
+    settings: Settings = Depends(get_settings),
+):
+    """Return the visible UC domain hierarchy as a nested tree."""
+    client = _make_uc_knowledge_client(get_domain(session_mgr), settings)
+    domains = await run_blocking(client.list_domains)
+    return {
+        "success": True,
+        "domains": UCDomainTree(domains).to_nodes(),
+        "read_as": client.read_as,
+    }
+
+
+@router.get("/documents/uc/pages")
+async def list_uc_pages(
+    domain_id: str = Query(..., min_length=1),
+    include_drafts: bool = False,
+    include_subdomains: bool = True,
+    session_mgr: SessionManager = Depends(get_session_manager),
+    settings: Settings = Depends(get_settings),
+):
+    """List page summaries of one UC domain (published only by default)."""
+    client = _make_uc_knowledge_client(get_domain(session_mgr), settings)
+    pages = await run_blocking(
+        client.browse_pages, domain_id, include_drafts, include_subdomains
+    )
+    return {"success": True, "pages": pages, "read_as": client.read_as}
+
+
+@router.post("/documents/uc/import")
+async def import_uc_knowledge(
+    request: Request,
+    session_mgr: SessionManager = Depends(get_session_manager),
+    settings: Settings = Depends(get_settings),
+):
+    """Start a background import of UC pages / domain overviews."""
+    selection = UCImportSelection.from_payload(await request.json())
+    importer = _make_uc_knowledge_importer(get_domain(session_mgr), settings)
+    task_id = _schedule_uc_knowledge_task(
+        "Import from UC Pages",
+        "knowledge_store_uc_import",
+        lambda progress, cancelled: importer.import_selection(
+            selection, progress, cancelled
+        ),
+    )
+    return {"success": True, "task_id": task_id, "message": "Import started"}
+
+
+@router.post("/documents/uc/refresh")
+async def refresh_uc_knowledge(
+    session_mgr: SessionManager = Depends(get_session_manager),
+    settings: Settings = Depends(get_settings),
+):
+    """Start a background refresh of every document imported from UC."""
+    refresher = UCKnowledgeRefresher(
+        _make_uc_knowledge_importer(get_domain(session_mgr), settings)
+    )
+    task_id = _schedule_uc_knowledge_task(
+        "Refresh from UC", "knowledge_store_uc_refresh", refresher.refresh
+    )
+    return {"success": True, "task_id": task_id, "message": "Refresh started"}
