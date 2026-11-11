@@ -47,9 +47,16 @@ Credential = Tuple[str, Callable[[], str]]
 class _AuthRejected(Exception):
     """Internal signal: the current identity got 401/403."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, code: str = "", message: str = "") -> None:
         super().__init__(status)
         self.status = status
+        self.code = code
+        self.message = message
+
+    def describe(self, identity: str) -> str:
+        """Operator-facing summary (UC error code + message, never a token)."""
+        parts = [f"HTTP {self.status} as {identity}", self.code, self.message[:300]]
+        return ": ".join(p for p in parts if p)
 
 
 class UCKnowledgeClient:
@@ -217,6 +224,22 @@ class UCKnowledgeClient:
 
     # -- identifiers ---------------------------------------------------
 
+    DENIED_DOMAINS = (
+        "Browsing Unity Catalog domains needs the MANAGE DISCOVER permission "
+        "(domain curator)."
+    )
+    DENIED_PAGE_LIST = (
+        "Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights."
+    )
+    DENIED_PAGE = "Unity Catalog denied access to this page."
+
+    @classmethod
+    def denied_message(cls, api: str, list_call: bool) -> str:
+        """User-facing reason for a 401/403 on one API surface."""
+        if api == "domains":
+            return cls.DENIED_DOMAINS
+        return cls.DENIED_PAGE_LIST if list_call else cls.DENIED_PAGE
+
     @staticmethod
     def resource_id(value: str) -> str:
         """Return the bare id of ``pages/<id>`` / ``domains/<id>`` (or ``<id>``)."""
@@ -295,21 +318,22 @@ class UCKnowledgeClient:
         answered its first page.
         """
         index = start
+        rejections: List[str] = []
         while True:
             identity, provider = self._credentials[index]
             try:
                 data = self._get_once(path, params, provider, api, list_call)
             except _AuthRejected as rejected:
+                rejections.append(rejected.describe(identity))
                 last = index + 1 >= len(self._credentials)
                 if last or not allow_fallback:
                     raise AuthorizationError(
-                        "Unity Catalog denied access to this Knowledge resource",
-                        detail=f"HTTP {rejected.status} as {identity}",
+                        self.denied_message(api, list_call),
+                        detail="; ".join(rejections),
                     ) from None
                 logger.info(
-                    "UC knowledge read as %s rejected (HTTP %s); retrying as %s",
-                    identity,
-                    rejected.status,
+                    "UC knowledge read rejected (%s); retrying as %s",
+                    rejections[-1],
                     self._credentials[index + 1][0],
                 )
                 index += 1
@@ -355,7 +379,7 @@ class UCKnowledgeClient:
         if cls._is_not_enabled(status, message, code):
             raise UCKnowledgeUnavailableError(api, detail=message[:300] or None)
         if status in (401, 403):
-            raise _AuthRejected(status)
+            raise _AuthRejected(status, code, message)
         if status == 404:
             if list_call:
                 raise UCKnowledgeUnavailableError(api, detail="HTTP 404 on list")

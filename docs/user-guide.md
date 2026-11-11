@@ -177,6 +177,30 @@ Net revenue is gross sales minus returns and discounts.
 > - Related and source assets of a page are **not imported yet**: the Pages
 >   API has no call to list a page's asset links.
 
+#### Permissions
+
+Each action needs a different Unity Catalog right:
+
+| Action | Needs | API scope |
+|---|---|---|
+| Browse domains (tree, domain overviews) | **MANAGE DISCOVER** (domain curator; account and workspace admins have it) | `domains` |
+| List the pages of a domain | Domain admin (**MANAGE DOMAIN**) on that domain | `knowledge` |
+| Read a page you know (import by link or ID, refresh) | Read access to the page only | `knowledge` |
+
+In a Databricks App the forwarded user token only carries the app's declared
+user scopes (for example `sql` and `files`), never `domains` or `knowledge`.
+So OntoBricks reads with the **app service principal** and says so:
+
+- Import by link or ID works with the app identity.
+- Browsing domains works only if the app service principal has
+  **MANAGE DISCOVER**. Otherwise the picker explains it and points to
+  **Add pages by link or ID**, and domain overviews are skipped with a note
+  in the run summary.
+- When a page's domain cannot be read, its document keeps the `domain` id
+  but has no `domain_path`.
+- Denials are logged with the Unity Catalog error code and message, so an
+  operator can tell a missing scope from a missing permission.
+
 ## Application Workflow
 
 OntoBricks follows a 3-step workflow:

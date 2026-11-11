@@ -220,4 +220,5 @@ def test_domain_tree_path_survives_cycles_and_unknown_parents():
         ]
     )
     assert tree.path("a") == ["b", "a"]
-    assert tree.path("c") == ["missing", "c"]
+    assert tree.path("c") == ["c"]
+    assert tree.path("unknown") == []

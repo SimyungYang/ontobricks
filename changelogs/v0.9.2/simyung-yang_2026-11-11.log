@@ -170,3 +170,57 @@ Modified files:
 - tests/units/front/test_domain_documents_uc_ui.py
 
 Tests: uv run --frozen pytest -q -m 'not scenario' -> 9753 passed, 338 skipped, 8 deselected in 877.9s (0 failed; includes tests/units/architecture).
+
+================================================================================
+## UC Pages import: actionable permission states from the deployed app
+================================================================================
+
+Context: On the deployed app (Databricks App mode) every Domains call was 403
+for both the forwarded user token (no `domains` scope) and the app service
+principal (no MANAGE DISCOVER). Pages read by link still worked through the
+app identity, but their documents showed the raw domain UUID as domain_path,
+the picker showed an empty tree with a generic error, and the denial reason
+from Unity Catalog was not visible to operators.
+
+Changes:
+
+1. src/back/core/databricks/knowledge/UCKnowledgeClient.py
+   401/403 bodies keep the UC error_code and message; they go into the
+   AuthorizationError detail (one entry per identity tried) and the fallback
+   INFO log, never a token. Denials carry a surface-specific message:
+   MANAGE DISCOVER for domains, domain admin (MANAGE DOMAIN) for page lists.
+2. src/back/core/databricks/knowledge/UCDomainTree.py
+   path() returns [] for an unknown domain and stops at an unresolved parent
+   instead of returning a bare id.
+3. src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+   An unresolvable page domain leaves domain_path out (domain id kept) and
+   no domain lookups are attempted once domains are unreadable; domain
+   overviews are skipped (not failed) when domains are denied or disabled,
+   with a MANAGE DISCOVER note in the run summary.
+4. src/front/static/domain/js/domain-documents-uc.js
+   Domains denied / disabled / unreachable: MANAGE DISCOVER note and a pointer
+   to "Add pages by link or ID" in the tree pane, focus and highlight on that
+   box; page-list denial text names MANAGE DOMAIN.
+5. docs/user-guide.md
+   Permissions table (browse domains, list pages, read a known page) and what
+   happens in a Databricks App.
+6. tests/units/core/test_uc_knowledge_client.py, test_uc_knowledge_renderer.py,
+   test_uc_knowledge_importer.py, tests/units/api/test_uc_knowledge_routes.py,
+   tests/units/front/test_domain_documents_uc_ui.py
+   Detail/log content, per-surface messages, no bare-UUID paths, skipped
+   overviews, domains-denied UI state.
+
+Modified files:
+- changelogs/v0.9.2/simyung-yang_2026-11-11.log
+- docs/user-guide.md
+- src/back/core/databricks/knowledge/UCDomainTree.py
+- src/back/core/databricks/knowledge/UCKnowledgeClient.py
+- src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+- src/front/static/domain/js/domain-documents-uc.js
+- tests/units/api/test_uc_knowledge_routes.py
+- tests/units/core/test_uc_knowledge_client.py
+- tests/units/core/test_uc_knowledge_importer.py
+- tests/units/core/test_uc_knowledge_renderer.py
+- tests/units/front/test_domain_documents_uc_ui.py
+
+Tests: uv run --frozen pytest -q -m 'not scenario' -> 9758 passed, 338 skipped, 8 deselected in 879.6s (0 failed; includes tests/units/architecture).

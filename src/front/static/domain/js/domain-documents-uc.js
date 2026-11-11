@@ -7,8 +7,10 @@
 
 // Page ids are UUIDs; matches them inside full Discover links too.
 const UC_PAGE_UUID = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
-const UC_LIST_DENIED = 'Listing the pages of a domain needs domain admin rights in Unity Catalog. '
+const UC_LIST_DENIED = 'Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights in Unity Catalog. '
     + 'Add pages by link or ID below instead; domain overviews can still be imported.';
+const UC_DOMAINS_DENIED = 'Browsing Unity Catalog domains needs the MANAGE DISCOVER permission (domain curator). '
+    + 'Add pages by link or ID instead, or ask an admin to grant MANAGE DISCOVER to the app service principal.';
 
 const UCKnowledge = {
     availability: null,
@@ -46,6 +48,7 @@ const UCKnowledge = {
         this.selectedPages.clear();
         this.linkPageIds = [];
         document.getElementById('ucPageLinks').value = '';
+        document.getElementById('ucPageLinks').classList.remove('border-primary');
         this.renderLinkCount({ ids: [], unrecognised: 0 }, '');
         this.currentDomainId = '';
         this.setProgress(null);
@@ -67,12 +70,25 @@ const UCKnowledge = {
             this.availability = await this.getJSON('/domain/documents/uc/availability');
         } catch (err) {
             this.availability = null;
-            this.renderState([{ kind: 'danger', icon: 'bi-x-octagon', text: err.message }]);
-            tree.innerHTML = '';
+            this.renderState([{ kind: 'warning', icon: 'bi-exclamation-triangle', text: err.message }]);
+            this.showLinkOnly();
             return;
         }
         this.renderState(this.availabilityNotes(this.availability));
-        if (this.availability.domains !== 'available') tree.innerHTML = '';
+        if (this.availability.domains !== 'available') this.showLinkOnly();
+    },
+
+    // Domains cannot be browsed: point to the link / ID box instead of
+    // leaving an empty tree, and move focus there.
+    showLinkOnly() {
+        document.getElementById('ucDomainTree').innerHTML = `
+            <div class="text-muted small" data-uc-link-only>
+                <i class="bi bi-link-45deg me-1" aria-hidden="true"></i>
+                Domains cannot be browsed here. Use <strong>Add pages by link or ID</strong> below.
+            </div>`;
+        const links = document.getElementById('ucPageLinks');
+        links.classList.add('border-primary');
+        links.focus();
     },
 
     availabilityNotes(info) {
@@ -81,8 +97,7 @@ const UCKnowledge = {
             notes.push({ kind: 'warning', icon: 'bi-slash-circle',
                 text: 'The Unity Catalog Domains API is not enabled in this workspace.' });
         } else if (info.domains === 'denied') {
-            notes.push({ kind: 'warning', icon: 'bi-shield-lock',
-                text: 'Unity Catalog denied access to domains for your user and for the app identity.' });
+            notes.push({ kind: 'warning', icon: 'bi-shield-lock', text: UC_DOMAINS_DENIED });
         }
         if (info.pages === 'not_enabled') {
             notes.push({ kind: 'warning', icon: 'bi-slash-circle',
@@ -131,6 +146,11 @@ const UCKnowledge = {
             }
             tree.innerHTML = `<ul class="uc-domain-tree">${this.renderNodes(data.domains)}</ul>`;
         } catch (err) {
+            if (err.status === 403) {
+                this.renderState([{ kind: 'warning', icon: 'bi-shield-lock', text: UC_DOMAINS_DENIED }]);
+                this.showLinkOnly();
+                return;
+            }
             tree.innerHTML = `<div class="text-muted small"><i class="bi bi-exclamation-triangle text-warning"></i> ${escapeHtml(err.message)}</div>`;
         }
     },
