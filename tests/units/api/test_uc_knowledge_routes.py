@@ -142,6 +142,21 @@ async def test_pages_route_surfaces_denied_listing_as_403(ctx):
 
 
 @pytest.mark.asyncio
+async def test_domains_route_surfaces_manage_discover_denial(ctx):
+    from back.core.databricks.knowledge import UCKnowledgeClient
+
+    def _denied():
+        raise AuthorizationError(UCKnowledgeClient.DENIED_DOMAINS)
+
+    ctx.client.list_domains = _denied
+
+    with pytest.raises(AuthorizationError) as exc:
+        await routes.list_uc_domains(ctx.session, ctx.settings)
+    assert exc.value.status_code == 403
+    assert "MANAGE DISCOVER" in exc.value.message
+
+
+@pytest.mark.asyncio
 async def test_import_requires_a_saved_domain(ctx):
     ctx.domain.uc_domain_folder = ""
     ctx.domain.domain_folder = ""

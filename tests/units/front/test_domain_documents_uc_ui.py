@@ -119,7 +119,9 @@ def test_js_shows_not_enabled_and_app_identity_states():
     assert "The Unity Catalog Domains API is not enabled in this workspace." in js
     assert "readAs === 'app' || readAs === 'mixed'" in js
     assert "Some content was read with the app identity" in js
-    assert "needs domain admin rights" in js
+    assert "domain admin (MANAGE DOMAIN) rights" in js
+    assert "MANAGE DISCOVER permission (domain curator)" in js
+    assert "showLinkOnly()" in js
     assert "err.status === 403" in js
 
 
@@ -157,21 +159,38 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         """
         const assert = require('assert');
         const pageList = { innerHTML: '' };
+        const tree = { innerHTML: '' };
+        const classes = new Set();
+        let focused = false;
+        const links = {
+            classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+            focus: () => { focused = true; },
+        };
+        const els = { ucPageList: pageList, ucDomainTree: tree, ucPageLinks: links };
         global.window = {};
         global.document = {
             addEventListener: () => {},
-            getElementById: (id) => id === 'ucPageList' ? pageList : null,
+            getElementById: (id) => els[id] || null,
         };
         eval(SOURCE + '; global.UCKnowledge = UCKnowledge; global.sourceBadge = sourceBadge;');
 
         const evil = '<img src=x onerror=alert(1)>';
-        const tree = UCKnowledge.renderNodes([
+        const nodesHtml = UCKnowledge.renderNodes([
             { id: 'fin"x', name: evil, subtitle: evil, children: [{ id: 'ap', name: 'AP', children: [] }] },
         ]);
-        assert(!tree.includes('<img'), tree);
-        assert(tree.includes('&lt;img'));
-        assert(tree.includes('data-domain-id="fin&quot;x"'));
-        assert(tree.includes('<ul>'), 'children are nested');
+        assert(!nodesHtml.includes('<img'), nodesHtml);
+        assert(nodesHtml.includes('&lt;img'));
+        assert(nodesHtml.includes('data-domain-id="fin&quot;x"'));
+        assert(nodesHtml.includes('<ul>'), 'children are nested');
+
+        // Domains denied: actionable MANAGE DISCOVER note + link box, no empty tree.
+        const denied = UCKnowledge.availabilityNotes({ domains: 'denied', pages: 'unknown', read_as: 'user' });
+        assert(denied[0].text.includes('MANAGE DISCOVER'));
+        assert(denied[0].text.includes('Add pages by link or ID'));
+        assert(denied[0].text.includes('app service principal'));
+        UCKnowledge.showLinkOnly();
+        assert(tree.innerHTML.includes('Add pages by link or ID'));
+        assert(classes.has('border-primary') && focused);
 
         UCKnowledge.renderPages([{ id: 'p1', title: evil, description: evil, state: 'DRAFT' }]);
         assert(!pageList.innerHTML.includes('<img'));
@@ -183,7 +202,7 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         assert(notes[1].text.includes('app identity'));
 
         const mixed = UCKnowledge.availabilityNotes({ domains: 'available', pages: 'denied', read_as: 'mixed' });
-        assert(mixed[0].text.includes('needs domain admin rights'));
+        assert(mixed[0].text.includes('domain admin (MANAGE DOMAIN) rights'));
         assert(mixed[0].text.includes('by link or ID'));
         assert(mixed[1].text.includes('Some content was read with the app identity'));
         assert(!UCKnowledge.usedAppIdentity('user'));

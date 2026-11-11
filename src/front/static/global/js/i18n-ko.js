@@ -4189,5 +4189,13 @@ window.OB_I18N_DICTS.ko = {
     "Unity Catalog denied access to this Knowledge resource": "Unity Catalog가 이 Knowledge 리소스 접근을 거부했습니다",
     "Select at least one UC domain or page": "UC 도메인이나 페이지를 하나 이상 선택하세요",
     "Page index unavailable (Knowledge Pages API not enabled).": "페이지 목록을 만들 수 없습니다(Knowledge Pages API 미활성).",
-    "Page index unavailable (listing pages needs domain admin rights).": "페이지 목록을 만들 수 없습니다(페이지 목록 조회에는 도메인 관리자 권한 필요)."
+    "Page index unavailable (listing pages needs domain admin rights).": "페이지 목록을 만들 수 없습니다(페이지 목록 조회에는 도메인 관리자 권한 필요).",
+    "Browsing Unity Catalog domains needs the MANAGE DISCOVER permission (domain curator).": "Unity Catalog 도메인을 탐색하려면 MANAGE DISCOVER 권한(도메인 큐레이터)이 필요합니다.",
+    "Add pages by link or ID instead, or ask an admin to grant MANAGE DISCOVER to the app service principal.": "대신 링크나 ID로 페이지를 추가하거나, 관리자에게 앱 서비스 프린시펄에 MANAGE DISCOVER 권한을 요청하세요.",
+    "Browsing Unity Catalog domains needs the MANAGE DISCOVER permission (domain curator). Add pages by link or ID instead, or ask an admin to grant MANAGE DISCOVER to the app service principal.": "Unity Catalog 도메인을 탐색하려면 MANAGE DISCOVER 권한(도메인 큐레이터)이 필요합니다. 대신 링크나 ID로 페이지를 추가하거나, 관리자에게 앱 서비스 프린시펄에 MANAGE DISCOVER 권한을 요청하세요.",
+    "Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights in Unity Catalog.": "도메인의 페이지 목록을 보려면 Unity Catalog 도메인 관리자(MANAGE DOMAIN) 권한이 필요합니다.",
+    "Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights in Unity Catalog. Add pages by link or ID below instead; domain overviews can still be imported.": "도메인의 페이지 목록을 보려면 Unity Catalog 도메인 관리자(MANAGE DOMAIN) 권한이 필요합니다. 대신 아래에서 링크나 ID로 페이지를 추가하세요. 도메인 개요는 그대로 가져올 수 있습니다.",
+    "No Unity Catalog domains are visible.": "보이는 Unity Catalog 도메인이 없습니다.",
+    "Pages cannot be listed in this workspace.": "이 워크스페이스에서는 페이지 목록을 볼 수 없습니다.",
+    "Import all pages of": "다음 도메인의 모든 페이지 가져오기:"
 };

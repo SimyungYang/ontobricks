@@ -44,8 +44,13 @@ class UCKnowledgeImporter:
 
     MAX_PAGES_PER_RUN = 500
     LIST_DENIED_NOTE = (
-        "Listing the pages of a domain needs domain admin rights in Unity "
-        "Catalog; add pages by link or ID instead."
+        "Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights "
+        "in Unity Catalog; add pages by link or ID instead."
+    )
+    OVERVIEW_SKIPPED_NOTE = (
+        "Domain overviews were skipped: browsing Unity Catalog domains needs the "
+        "MANAGE DISCOVER permission. Ask an admin to grant it to the app service "
+        "principal."
     )
 
     def __init__(
@@ -61,6 +66,7 @@ class UCKnowledgeImporter:
         self._version = version
         self._tree: Optional[UCDomainTree] = None
         self._paths: Dict[str, List[str]] = {}
+        self._domains_readable = True
         self._links_supported = True
 
     @property
@@ -77,6 +83,7 @@ class UCKnowledgeImporter:
                 domains = self._client.list_domains()
             except (UCKnowledgeUnavailableError, AuthorizationError) as exc:
                 logger.warning("UC domain list unavailable for paths: %s", exc.message)
+                self._domains_readable = False
                 domains = []
             self._tree = UCDomainTree(domains)
         return self._tree
@@ -127,19 +134,33 @@ class UCKnowledgeImporter:
         )
 
     def _domain_path(self, domain_id: str) -> List[str]:
-        """Path of a page's domain, fetching it once when the list hid it."""
+        """Path of a page's domain; ``[]`` when it cannot be resolved.
+
+        A domain hidden from the list is fetched once. When domains are not
+        readable at all, no lookup is attempted and the path stays empty so
+        a bare id is never written as a path.
+        """
         tree = self.domain_tree()
         if tree.get(domain_id) is not None or not domain_id:
             return tree.path(domain_id)
+        if not self._domains_readable:
+            return []
         if domain_id not in self._paths:
             try:
                 domain = self._client.get_domain(domain_id)
-                self._paths[domain_id] = UCKnowledgeRenderer.domain_tag_path(
-                    domain
-                ) or [UCKnowledgeRenderer.domain_label(domain)]
+                self._paths[domain_id] = self._own_path(domain)
             except OntoBricksError:
-                self._paths[domain_id] = [domain_id]
+                self._paths[domain_id] = []
         return self._paths[domain_id]
+
+    @staticmethod
+    def _own_path(domain: Dict[str, Any]) -> List[str]:
+        """Path of a domain from its own payload (never the bare id)."""
+        tag_path = UCKnowledgeRenderer.domain_tag_path(domain)
+        if tag_path:
+            return tag_path
+        label = UCKnowledgeRenderer.domain_label(domain)
+        return [] if label == UCDomainTree.domain_id(domain) else [label]
 
     def store_domain(
         self,
@@ -151,10 +172,7 @@ class UCKnowledgeImporter:
         tree = self.domain_tree()
         domain_id = UCDomainTree.domain_id(domain)
         pages, note = self._direct_pages(domain_id, includes_drafts)
-        path = tree.path(domain_id) if tree.get(domain_id) else (
-            UCKnowledgeRenderer.domain_tag_path(domain)
-            or [UCKnowledgeRenderer.domain_label(domain)]
-        )
+        path = tree.path(domain_id) if tree.get(domain_id) else self._own_path(domain)
         text = UCKnowledgeRenderer.render_domain(
             domain, path, tree.children(domain_id), pages, includes_drafts, note
         )
@@ -217,7 +235,7 @@ class UCKnowledgeImporter:
         except UCKnowledgeUnavailableError:
             return None, "Page index unavailable (Knowledge Pages API not enabled)."
         except AuthorizationError:
-            return None, "Page index unavailable (listing pages needs domain admin rights)."
+            return None, "Page index unavailable (listing pages needs domain admin (MANAGE DOMAIN) rights)."
         direct = [
             p
             for p in pages
@@ -329,8 +347,11 @@ class UCKnowledgeImporter:
         resource = f"domains/{domain_id}"
         try:
             domain = self._client.get_domain(domain_id)
-        except (NotFoundError, AuthorizationError, UCKnowledgeUnavailableError) as exc:
+        except NotFoundError as exc:
             return self._failed(resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message)
+        except (AuthorizationError, UCKnowledgeUnavailableError) as exc:
+            item = self._failed(resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message)
+            return {**item, "skipped": True, "skip_reason": "domains_unreadable"}
         filename = existing.get(domain.get("name") or resource, {}).get("filename")
         return self.store_domain(domain, includes_drafts, filename)
 
@@ -358,7 +379,7 @@ class UCKnowledgeImporter:
         failed = len(results) - imported - unchanged - skipped
         parts = [f"{imported} imported", f"{unchanged} unchanged"]
         if skipped:
-            parts.append(f"{skipped} draft(s) skipped")
+            parts.append(f"{skipped} skipped")
         if failed:
             parts.append(f"{failed} failed")
         notes = []
@@ -373,6 +394,8 @@ class UCKnowledgeImporter:
                 f"Pages of {len(collected.denied_domains)} domain(s) could not be "
                 f"listed. {self.LIST_DENIED_NOTE}"
             )
+        if any(r.get("skip_reason") == "domains_unreadable" for r in results):
+            notes.append(self.OVERVIEW_SKIPPED_NOTE)
         if collected.pages_off:
             notes.append(
                 "The Knowledge Pages API is not enabled in this workspace; "

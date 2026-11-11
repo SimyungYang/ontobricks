@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
@@ -204,6 +205,38 @@ def test_all_identities_denied_raises_authorization_error():
         client.get_page("p1")
 
     assert len(http.calls) == 2
+
+
+def test_denial_detail_and_log_carry_uc_error_code_and_message(monkeypatch):
+    # Patch the module logger directly: other suites reconfigure logging
+    # propagation, which makes caplog unreliable in the full run.
+    module = importlib.import_module("back.core.databricks.knowledge.UCKnowledgeClient")
+    logged = []
+    monkeypatch.setattr(
+        module.logger, "info", lambda msg, *args: logged.append(msg % args)
+    )
+    body = {
+        "error_code": "PERMISSION_DENIED",
+        "message": "Provided OAuth token does not have required scopes: domains",
+    }
+    client, _ = _client(lambda url, p, t: _Response(403, body))
+
+    with pytest.raises(AuthorizationError) as exc:
+        client.list_domains()
+    log_text = "\n".join(logged)
+
+    assert exc.value.message == UCKnowledgeClient.DENIED_DOMAINS
+    assert "PERMISSION_DENIED" in exc.value.detail
+    assert "required scopes: domains" in exc.value.detail
+    assert "as user" in exc.value.detail and "as app" in exc.value.detail
+    assert "PERMISSION_DENIED" in log_text and "required scopes" in log_text
+    assert "user-token" not in exc.value.detail and "user-token" not in log_text
+
+
+def test_denied_messages_are_specific_per_surface():
+    assert "MANAGE DISCOVER" in UCKnowledgeClient.denied_message("domains", True)
+    assert "MANAGE DOMAIN" in UCKnowledgeClient.denied_message("pages", True)
+    assert "this page" in UCKnowledgeClient.denied_message("pages", False)
 
 
 def test_server_error_maps_to_infrastructure_error():

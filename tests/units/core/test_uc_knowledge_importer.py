@@ -369,8 +369,8 @@ def test_denied_page_listing_keeps_domain_overviews_and_explains():
 
     assert _names(service) == [F_FIN]
     assert summary["denied_domains"] == [FIN]
-    assert "needs domain admin rights" in summary["message"]
-    assert "listing pages needs domain admin rights" in _text(service, F_FIN)
+    assert "domain admin (MANAGE DOMAIN) rights" in summary["message"]
+    assert "domain admin (MANAGE DOMAIN) rights" in _text(service, F_FIN)
 
 
 def test_denied_page_listing_still_imports_pages_added_by_id():
@@ -407,6 +407,45 @@ def test_page_domain_path_is_fetched_when_the_domain_list_hides_it():
         _text(service, "uc-page-invoice-bbbbbbbb.md")
     )
     assert meta["domain_path"] == "Finance > Accounts Payable"
+
+
+def _domains_denied_client() -> FakeUCClient:
+    client = FakeUCClient(DOMAINS, PAGES)
+
+    def _denied(*_a):
+        raise AuthorizationError("Browsing Unity Catalog domains needs MANAGE DISCOVER")
+
+    client.list_domains = _denied
+    client.get_domain = _denied
+    return client
+
+
+def test_unresolved_domain_omits_domain_path_but_keeps_domain():
+    importer, service, _ = _setup(_domains_denied_client())
+
+    importer.import_selection(UCImportSelection(page_ids=(PB,)))
+
+    text = _text(service, "uc-page-invoice-bbbbbbbb.md")
+    meta = UCKnowledgeRenderer.parse_front_matter(text)
+    assert "domain_path" not in meta
+    assert meta["domain"] == f"domains/{AP}"
+    assert [line for line in text.splitlines() if AP in line] == [
+        f'domain: "domains/{AP}"'
+    ]
+
+
+def test_domain_overview_is_skipped_with_a_note_when_domains_are_denied():
+    importer, service, _ = _setup(_domains_denied_client())
+
+    summary = importer.import_selection(
+        UCImportSelection(domain_ids=(FIN,), page_ids=(PA,), include_subdomains=False)
+    )
+
+    assert _names(service) == ["uc-page-revenue-aaaaaaaa.md"]
+    assert summary["counts"]["failed"] == 0
+    assert summary["counts"]["skipped"] == 1
+    assert "MANAGE DISCOVER" in summary["message"]
+    assert summary["success"] is True
 
 
 def test_progress_and_cancel_callbacks():

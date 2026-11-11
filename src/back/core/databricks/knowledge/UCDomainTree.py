@@ -36,13 +36,16 @@ class UCDomainTree:
         return self._by_id.get(domain_id)
 
     def path(self, domain_id: str) -> List[str]:
-        """Labels from the root domain down to *domain_id*.
+        """Labels from the root domain down to *domain_id*; ``[]`` if unknown.
 
         A ``tag_key`` such as ``"Retail/Loyalty"`` already spells the whole
-        hierarchy; otherwise the parent chain is walked (cycle-safe).
+        hierarchy; otherwise the visible parent chain is walked (cycle-safe).
+        Ids are never returned as labels: an unresolved parent ends the path.
         """
         domain = self._by_id.get(domain_id)
-        if domain is not None and UCKnowledgeRenderer.domain_tag_path(domain):
+        if domain is None:
+            return []
+        if UCKnowledgeRenderer.domain_tag_path(domain):
             return UCKnowledgeRenderer.domain_tag_path(domain)
         labels: List[str] = []
         current = domain_id
@@ -51,7 +54,6 @@ class UCDomainTree:
             seen.add(current)
             domain = self._by_id.get(current)
             if domain is None:
-                labels.append(current)
                 break
             labels.append(UCKnowledgeRenderer.domain_label(domain))
             current = str(domain.get("parent_domain_id") or "")
