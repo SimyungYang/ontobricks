@@ -1,0 +1,25 @@
+## Format the UC Pages import code for the CI lint gates
+
+Context: before opening the upstream PR, the new files were run through the
+same black / flake8 / ruff F821 / mypy checks CI uses.
+
+Changes:
+1. src/back/core/databricks/knowledge/*.py, tests/units/core/test_uc_knowledge_*.py,
+   tests/units/api/test_uc_knowledge_routes.py, tests/units/front/test_domain_documents_uc_ui.py
+   — black formatting of the new files only (existing upstream files untouched).
+2. tests/units/core/test_uc_knowledge_client.py, tests/units/front/test_domain_documents_uc_ui.py
+   — wrapped lines over the 100-character flake8 limit.
+3. src/back/core/databricks/knowledge/UCKnowledgeImporter.py — import ParseStatus
+   from its module so mypy resolves the enum instead of the same-named submodule.
+
+Modified files:
+- src/back/core/databricks/knowledge/UCKnowledgeImporter.py
+- src/back/core/databricks/knowledge/UCKnowledgeRenderer.py
+- tests/units/core/test_uc_knowledge_client.py
+- tests/units/core/test_uc_knowledge_importer.py
+- tests/units/core/test_uc_knowledge_renderer.py
+- tests/units/front/test_domain_documents_uc_ui.py
+
+Tests: UC knowledge unit/route/front tests and tests/units/architecture pass;
+black, flake8 (max 100) and ruff F821 clean on the new files; mypy clean on
+src/back/core/databricks/knowledge/.

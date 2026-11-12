@@ -83,7 +83,8 @@ class FakeUCClient:
         return [
             {k: p[k] for k in self.LIST_KEYS if k in p}
             for p in self.pages.values()
-            if self._bare(p["domain"]) in subtree and (state is None or p["state"] == state)
+            if self._bare(p["domain"]) in subtree
+            and (state is None or p["state"] == state)
         ]
 
     def get_page(self, page_id):
@@ -108,7 +109,9 @@ FIN = "0f1e2d3c-0000-4000-8000-000000000001"
 AP = "a9b8c7d6-0000-4000-8000-000000000002"
 
 
-def _page(pid: str, title: str, domain: str = FIN, state: str = "PUBLISHED", body="Body"):
+def _page(
+    pid: str, title: str, domain: str = FIN, state: str = "PUBLISHED", body="Body"
+):
     """GET /knowledge/pages/{id} shape (the list call returns a subset)."""
     return {
         "name": f"pages/{pid}",
@@ -212,7 +215,9 @@ def test_import_domain_writes_published_pages_and_overviews():
         "uc-page-revenue-aaaaaaaa.md",
     ]
     assert summary["counts"]["imported"] == 4
-    assert all(r["parse_status"] == "ready" for r in service.list_documents(FOLDER, VERSION))
+    assert all(
+        r["parse_status"] == "ready" for r in service.list_documents(FOLDER, VERSION)
+    )
 
 
 def test_page_document_carries_domain_path_and_body():
@@ -333,7 +338,9 @@ def test_pages_api_off_without_overviews_raises_unavailable():
 
 
 def test_asset_links_are_rendered_when_listable():
-    links = {"SOURCE": [{"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "main.f.rev"}]}
+    links = {
+        "SOURCE": [{"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "main.f.rev"}]
+    }
     importer, service, _ = _setup(FakeUCClient(DOMAINS, PAGES, links=links))
 
     importer.import_selection(UCImportSelection(page_ids=(PA,)))
@@ -465,7 +472,9 @@ def test_progress_and_cancel_callbacks():
 def test_non_uc_documents_are_ignored_by_the_index():
     importer, service, _ = _setup()
     service.prepare_upload(FOLDER, VERSION, "notes.md", b"# Notes")
-    service.prepare_upload(FOLDER, VERSION, "uc-page-fake-12345678.md", b"no front matter")
+    service.prepare_upload(
+        FOLDER, VERSION, "uc-page-fake-12345678.md", b"no front matter"
+    )
 
     assert importer.existing_documents() == {}
 

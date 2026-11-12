@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from back.core.databricks.document import ParseStatus
+from back.core.databricks.document.ParseStatus import ParseStatus
 from back.core.databricks.knowledge.UCDomainTree import UCDomainTree
 from back.core.databricks.knowledge.UCImportSelection import UCImportSelection
 from back.core.databricks.knowledge.UCKnowledgeClient import UCKnowledgeClient
@@ -235,7 +235,10 @@ class UCKnowledgeImporter:
         except UCKnowledgeUnavailableError:
             return None, "Page index unavailable (Knowledge Pages API not enabled)."
         except AuthorizationError:
-            return None, "Page index unavailable (listing pages needs domain admin (MANAGE DOMAIN) rights)."
+            return (
+                None,
+                "Page index unavailable (listing pages needs domain admin (MANAGE DOMAIN) rights).",
+            )
         direct = [
             p
             for p in pages
@@ -295,7 +298,9 @@ class UCKnowledgeImporter:
                 page_domain = UCKnowledgeClient.resource_id(page.get("domain", ""))
                 if not selection.include_subdomains and page_domain != domain_id:
                     continue
-                ids.setdefault(UCKnowledgeClient.resource_id(page.get("name", "")), None)
+                ids.setdefault(
+                    UCKnowledgeClient.resource_id(page.get("name", "")), None
+                )
         for page_id in selection.page_ids:
             ids.setdefault(page_id, None)
         ordered = [i for i in ids if i]
@@ -348,9 +353,13 @@ class UCKnowledgeImporter:
         try:
             domain = self._client.get_domain(domain_id)
         except NotFoundError as exc:
-            return self._failed(resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message)
+            return self._failed(
+                resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message
+            )
         except (AuthorizationError, UCKnowledgeUnavailableError) as exc:
-            item = self._failed(resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message)
+            item = self._failed(
+                resource, UCKnowledgeRenderer.SOURCE_DOMAIN, exc.message
+            )
             return {**item, "skipped": True, "skip_reason": "domains_unreadable"}
         filename = existing.get(domain.get("name") or resource, {}).get("filename")
         return self.store_domain(domain, includes_drafts, filename)

@@ -174,7 +174,10 @@ class UCKnowledgeRenderer:
         label = cls.domain_label(domain)
         fields: List[Tuple[str, Any]] = [
             ("source", cls.SOURCE_DOMAIN),
-            ("uc_resource", domain.get("name") or f"domains/{domain.get('domain_id', '')}"),
+            (
+                "uc_resource",
+                domain.get("name") or f"domains/{domain.get('domain_id', '')}",
+            ),
             ("title", label),
             ("domain_path", " > ".join(domain_path)),
             ("tag_key", domain.get("tag_key", "")),
