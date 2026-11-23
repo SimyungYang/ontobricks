@@ -26,7 +26,10 @@ def test_page_filename_uses_slug_and_first_eight_of_uuid():
 
 def test_filename_keeps_unicode_titles_readable():
     page = {**PAGE, "display_name": "매출 / 순매출: Net (v2)"}
-    assert UCKnowledgeRenderer.page_filename(page) == "uc-page-매출-순매출-net-v2-1234abcd.md"
+    assert (
+        UCKnowledgeRenderer.page_filename(page)
+        == "uc-page-매출-순매출-net-v2-1234abcd.md"
+    )
 
 
 def test_filename_never_contains_path_separators_or_dots():
@@ -75,7 +78,10 @@ def test_domain_label_falls_back_to_subtitle_then_id():
 
 
 def test_domain_filename_uses_tag_key_label_and_id8():
-    assert UCKnowledgeRenderer.domain_filename(LIVE_DOMAIN) == "uc-domain-membership-4c1d2e3f.md"
+    assert (
+        UCKnowledgeRenderer.domain_filename(LIVE_DOMAIN)
+        == "uc-domain-membership-4c1d2e3f.md"
+    )
 
 
 def test_domain_overview_title_and_path_come_from_tag_key():
@@ -120,7 +126,9 @@ def test_body_with_own_heading_is_not_given_a_second_one():
 
 def test_uc_table_links_are_listed_by_full_name():
     links = {
-        "SOURCE": [{"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "main.sales.orders"}],
+        "SOURCE": [
+            {"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "main.sales.orders"}
+        ],
         "RELATED_ASSETS": [
             {"asset_type": "ASSET_TYPE_WORKSPACE_DASHBOARD", "asset_id": "01ef"},
             {"asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": "4f1c-uuid"},
@@ -148,7 +156,7 @@ def test_rendering_is_deterministic_regardless_of_link_order():
 
 def test_parse_front_matter_without_block_returns_empty():
     assert UCKnowledgeRenderer.parse_front_matter("# Just markdown") == {}
-    assert UCKnowledgeRenderer.parse_front_matter("---\nsource: \"uc_page\"\n") == {}
+    assert UCKnowledgeRenderer.parse_front_matter('---\nsource: "uc_page"\n') == {}
 
 
 def test_domain_overview_lists_owners_hierarchy_and_pages():
@@ -188,7 +196,11 @@ def test_domain_overview_explains_missing_page_index():
 
 def test_domain_tree_nodes_use_tag_key_labels_and_paths():
     parent = {"domain_id": "p", "tag_key": "XLSMART"}
-    child = {"domain_id": "c", "tag_key": "XLSMART/Product & Device", "parent_domain_id": "p"}
+    child = {
+        "domain_id": "c",
+        "tag_key": "XLSMART/Product & Device",
+        "parent_domain_id": "p",
+    }
     nodes = UCDomainTree([parent, child]).to_nodes()
     assert nodes[0]["name"] == "XLSMART"
     assert nodes[0]["children"][0]["name"] == "Product & Device"

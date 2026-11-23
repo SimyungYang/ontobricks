@@ -33,7 +33,9 @@ def _read(path: Path) -> str:
 
 def test_section_header_has_import_and_refresh_actions_with_primary_last():
     html = _read(DOCS_HTML)
-    header = html[html.index('class="section-header'): html.index("domain-documents-stack")]
+    header = html[
+        html.index('class="section-header') : html.index("domain-documents-stack")
+    ]
     assert header.index("onto-discuss-btn") < header.index('id="docUCRefreshBtn"')
     assert header.index('id="docUCRefreshBtn"') < header.index('id="docUCImportBtn"')
     assert 'class="btn btn-sm btn-primary" id="docUCImportBtn"' in header
@@ -43,7 +45,9 @@ def test_section_header_has_import_and_refresh_actions_with_primary_last():
 def test_modal_is_page_level_and_assets_are_cache_busted():
     html = _read(DOMAIN_HTML)
     assert '{% include "partials/domain/_domain_documents_uc_modal.html" %}' in html
-    assert html.index("_domain_documents_uc_modal.html") > html.rindex("sidebar-section")
+    assert html.index("_domain_documents_uc_modal.html") > html.rindex(
+        "sidebar-section"
+    )
     assert "domain/js/domain-documents-uc.js') }}?v={{ asset_version }}" in html
     assert "domain/css/domain-documents-uc.css') }}?v={{ asset_version }}" in html
     assert html.index("domain-documents.js") < html.index("domain-documents-uc.js")
@@ -92,7 +96,10 @@ def test_new_ui_files_are_english_only():
 def test_uc_actions_are_gated_for_read_only_and_viewers():
     css = _read(PERMISSIONS_CSS)
     for btn in ("#docUCImportBtn", "#docUCRefreshBtn"):
-        assert f"body:is(.read-only-version, .role-viewer, .read-only-locked) {btn}," in css
+        assert (
+            f"body:is(.read-only-version, .role-viewer, .read-only-locked) {btn},"
+            in css
+        )
 
 
 def test_js_uses_backend_endpoints_task_tracker_and_app_dialogs():
@@ -155,8 +162,7 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
             _read(UC_JS),
         ]
     )
-    script = textwrap.dedent(
-        """
+    script = textwrap.dedent("""
         const assert = require('assert');
         const pageList = { innerHTML: '' };
         const tree = { innerHTML: '' };
@@ -176,7 +182,10 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
 
         const evil = '<img src=x onerror=alert(1)>';
         const nodesHtml = UCKnowledge.renderNodes([
-            { id: 'fin"x', name: evil, subtitle: evil, children: [{ id: 'ap', name: 'AP', children: [] }] },
+            {
+                id: 'fin"x', name: evil, subtitle: evil,
+                children: [{ id: 'ap', name: 'AP', children: [] }],
+            },
         ]);
         assert(!nodesHtml.includes('<img'), nodesHtml);
         assert(nodesHtml.includes('&lt;img'));
@@ -184,7 +193,9 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         assert(nodesHtml.includes('<ul>'), 'children are nested');
 
         // Domains denied: actionable MANAGE DISCOVER note + link box, no empty tree.
-        const denied = UCKnowledge.availabilityNotes({ domains: 'denied', pages: 'unknown', read_as: 'user' });
+        const denied = UCKnowledge.availabilityNotes({
+            domains: 'denied', pages: 'unknown', read_as: 'user',
+        });
         assert(denied[0].text.includes('MANAGE DISCOVER'));
         assert(denied[0].text.includes('Add pages by link or ID'));
         assert(denied[0].text.includes('app service principal'));
@@ -196,12 +207,16 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         assert(!pageList.innerHTML.includes('<img'));
         assert(pageList.innerHTML.includes('Draft'));
 
-        const notes = UCKnowledge.availabilityNotes({ domains: 'available', pages: 'not_enabled', read_as: 'app' });
+        const notes = UCKnowledge.availabilityNotes({
+            domains: 'available', pages: 'not_enabled', read_as: 'app',
+        });
         assert.strictEqual(notes.length, 2);
         assert(notes[0].text.includes('Knowledge Pages API is not enabled'));
         assert(notes[1].text.includes('app identity'));
 
-        const mixed = UCKnowledge.availabilityNotes({ domains: 'available', pages: 'denied', read_as: 'mixed' });
+        const mixed = UCKnowledge.availabilityNotes({
+            domains: 'available', pages: 'denied', read_as: 'mixed',
+        });
         assert(mixed[0].text.includes('domain admin (MANAGE DOMAIN) rights'));
         assert(mixed[0].text.includes('by link or ID'));
         assert(mixed[1].text.includes('Some content was read with the app identity'));
@@ -224,7 +239,8 @@ def test_rendering_escapes_untrusted_uc_strings_and_badges_files():
         assert(sourceBadge('uc-page-revenue-1234abcd.md').includes('UC Page'));
         assert(sourceBadge('uc-domain-fin-fin.md').includes('UC Domain'));
         assert.strictEqual(sourceBadge('spec.pdf'), '');
-        """
-    ).replace("SOURCE", json.dumps(source))
-    result = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+        """).replace("SOURCE", json.dumps(source))
+    result = subprocess.run(
+        [NODE, "-e", script], capture_output=True, text=True, timeout=30
+    )
     assert result.returncode == 0, result.stderr

@@ -109,7 +109,9 @@ def test_unavailable_error_code_is_stable_for_the_ui():
 def test_user_auth_failure_falls_back_to_app_identity():
     def handler(url, params, token):
         if token == "user-token":
-            return _Response(403, {"error_code": "PERMISSION_DENIED", "message": "scope"})
+            return _Response(
+                403, {"error_code": "PERMISSION_DENIED", "message": "scope"}
+            )
         return _Response(200, {"name": "pages/p1", "display_name": "Revenue"})
 
     client, http = _client(handler)
@@ -259,7 +261,10 @@ def test_network_error_maps_to_infrastructure_error():
 def test_missing_asset_link_list_endpoint_maps_to_unavailable():
     body = {
         "error_code": "ENDPOINT_NOT_FOUND",
-        "message": "No API found for 'GET /knowledge/pages/p1/asset-link-categories/SOURCE/asset-links'",
+        "message": (
+            "No API found for "
+            "'GET /knowledge/pages/p1/asset-link-categories/SOURCE/asset-links'"
+        ),
     }
     client, http = _client(lambda url, p, t: _Response(404, body))
 
