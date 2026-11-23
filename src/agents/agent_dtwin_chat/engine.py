@@ -14,13 +14,13 @@ tracing, OpenAI-compatible schema).
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from back.core.logging import get_logger
+from shared.config.constants import DTWIN_CHAT_MAX_TOKENS
 from agents.agent_dtwin_chat.tools import TOOL_DEFINITIONS, TOOL_HANDLERS
 from agents.tools.context import ToolContext
 from agents.engine_base import (
@@ -35,11 +35,7 @@ logger = get_logger(__name__)
 
 MAX_ITERATIONS = 12
 LLM_TIMEOUT = 120
-# Output-token budget per chat turn. Reasoning-capable models spend part of
-# the budget on hidden reasoning, so 2048 left Claude Sonnet/Opus 4.6+ with no
-# text and the UI showed the "couldn't display" fallback. 8192 is the platform
-# ceiling; override with ONTOBRICKS_CHAT_MAX_TOKENS.
-CHAT_MAX_TOKENS = int(os.getenv("ONTOBRICKS_CHAT_MAX_TOKENS", "8192"))
+DEFAULT_MAX_TOKENS = DTWIN_CHAT_MAX_TOKENS
 
 _TRACE_NAME = "dtwin_chat"
 # Every earlier tool result is re-sent on each iteration (median 132k prompt
@@ -491,6 +487,7 @@ def run_agent(
     on_event: Optional[Callable[["AgentStep"], None]] = None,
     describe_depth: int = 1,
     schema_digest: str = "",
+    max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> AgentResult:
     """Run one turn of the Graph Chat agent.
 
@@ -516,6 +513,8 @@ def run_agent(
         schema_digest: Compact GraphQL schema digest of the active domain
             (see ``SchemaMetadata.digest``), injected into the system prompt
             so the agent can skip schema discovery calls.
+        max_tokens: Output-token budget per LLM call, including any
+            reasoning the model does before the answer.
     """
     logger.info(
         "===== DTWIN CHAT START ===== endpoint=%s, domain=%s, base_url=%s",
@@ -565,7 +564,7 @@ def run_agent(
                 endpoint_name,
                 compact_tool_messages(messages),
                 tools=send_tools,
-                max_tokens=CHAT_MAX_TOKENS,
+                max_tokens=max_tokens,
                 temperature=0.1,
                 timeout=LLM_TIMEOUT,
                 trace_name=_TRACE_NAME,
@@ -614,10 +613,10 @@ def run_agent(
                 logger.warning(
                     "dtwin_chat: final reply had no readable text "
                     "(finish_reason=%s, content_blocks=%s, max_tokens=%d) -- "
-                    "raise ONTOBRICKS_CHAT_MAX_TOKENS if finish_reason=length",
+                    "raise ONTOBRICKS_DTWIN_CHAT_MAX_TOKENS if finish_reason=length",
                     finish_reason,
                     raw_blocks,
-                    CHAT_MAX_TOKENS,
+                    max_tokens,
                 )
             result.success = True
             result.reply = content

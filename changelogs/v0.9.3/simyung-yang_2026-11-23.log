@@ -1,0 +1,38 @@
+## Merge upstream release v0.9.3 into integration-latest
+
+Context: upstream shipped v0.9.3 (#232: hierarchy instance IRI scope, registry
+import consistency, configurable Graph Chat max_tokens, dependency floors).
+Merged on top of integration-latest plus the UC Pages Knowledge Store import.
+
+Changes:
+1. src/agents/agent_dtwin_chat/engine.py — adopt upstream's `max_tokens`
+   parameter (settings.dtwin_chat_max_tokens / ONTOBRICKS_DTWIN_CHAT_MAX_TOKENS,
+   default 8192) in place of the fork's module constant read from
+   ONTOBRICKS_CHAT_MAX_TOKENS; keep the fork's `schema_digest` parameter. The
+   unreadable-reply warning now names the upstream variable.
+2. src/api/routers/internal/dtwin.py — pass both `schema_digest` and
+   `max_tokens` to the chat agent (sync and streaming routes).
+3. app.yaml.template — keep both ONTOBRICKS_UI_LANG (fork) and
+   ONTOBRICKS_DTWIN_CHAT_MAX_TOKENS (upstream).
+4. tests/units/architecture/baseline.json — merged size ceilings, then
+   tightened with `python -m tests.units.architecture.ratchet`.
+6. src/front/static/global/js/i18n-ko.js — Korean strings for the v0.9.3 UI
+   additions (Instance IRI scope options, registry "Confirm import" dialog);
+   tests/units/front/i18n_untranslated_baseline.json — dropped the stale
+   "You are about to overwrite" entry.
+5. src/back/core/w3c/owl/OntologyParser.py — fold one docstring line in
+   `get_classes` so the method stays within its size ceiling; the lazy
+   ClassModel import (import-cycle guard) stays.
+
+Modified files:
+- src/agents/agent_dtwin_chat/engine.py
+- src/api/routers/internal/dtwin.py
+- app.yaml.template
+- tests/units/architecture/baseline.json
+- src/back/core/w3c/owl/OntologyParser.py
+- src/front/static/global/js/i18n-ko.js
+- tests/units/front/i18n_untranslated_baseline.json
+
+Tests: full suite 10496 passed, 338 skipped, 8 deselected, 3 failed (the three
+Korean-translation gates); after adding the translations tests/units/front/test_i18n.py
+passes (136 passed) and tests/units/architecture passes.

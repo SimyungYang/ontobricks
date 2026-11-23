@@ -4197,5 +4197,14 @@ window.OB_I18N_DICTS.ko = {
     "Listing the pages of a domain needs domain admin (MANAGE DOMAIN) rights in Unity Catalog. Add pages by link or ID below instead; domain overviews can still be imported.": "도메인의 페이지 목록을 보려면 Unity Catalog 도메인 관리자(MANAGE DOMAIN) 권한이 필요합니다. 대신 아래에서 링크나 ID로 페이지를 추가하세요. 도메인 개요는 그대로 가져올 수 있습니다.",
     "No Unity Catalog domains are visible.": "보이는 Unity Catalog 도메인이 없습니다.",
     "Pages cannot be listed in this workspace.": "이 워크스페이스에서는 페이지 목록을 볼 수 없습니다.",
-    "Import all pages of": "다음 도메인의 모든 페이지 가져오기:"
+    "Import all pages of": "다음 도메인의 모든 페이지 가져오기:",
+    "Instance IRI scope": "인스턴스 IRI 범위",
+    "Per class — one node per mapped class": "클래스별 — 매핑된 클래스마다 노드 1개",
+    "Per hierarchy — subclasses share their root class node": "계층별 — 하위 클래스가 최상위 클래스 노드를 공유",
+    "Per hierarchy": "계층별",
+    "builds instance URIs from the root class, so a parent and a subclass mapped with the same ID become one node carrying both types and all their relationships. Sibling subclasses must then use distinct IDs.": "모드는 최상위 클래스 기준으로 인스턴스 URI를 만듭니다. 그래서 같은 ID로 매핑된 상위 클래스와 하위 클래스가 두 타입과 모든 관계를 함께 가진 노드 하나가 됩니다. 이 경우 형제 하위 클래스끼리는 서로 다른 ID를 써야 합니다.",
+    "Changing the scope requires rebuilding the Knowledge Graph.": "범위를 바꾸면 지식 그래프를 다시 빌드해야 합니다.",
+    "Confirm import": "가져오기 확인",
+    "Existing versions will be left unchanged. Only missing": "기존 버전은 그대로 두고, 없는 버전만",
+    "Existing versions will be left unchanged. Only missing versions will be added ({n} domain(s)).": "기존 버전은 그대로 두고, 없는 버전만 추가합니다(도메인 {n}개)."
 };

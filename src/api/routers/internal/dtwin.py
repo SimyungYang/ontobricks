@@ -2145,6 +2145,7 @@ async def dtwin_assistant_chat(
             conversation_history=history,
             describe_depth=describe_depth,
             schema_digest=schema_digest,
+            max_tokens=settings.dtwin_chat_max_tokens,
         )
 
     if not agent_result.success:
@@ -2276,6 +2277,7 @@ async def dtwin_assistant_chat_stream(
                     conversation_history=history,
                     describe_depth=describe_depth,
                     schema_digest=schema_digest,
+                    max_tokens=settings.dtwin_chat_max_tokens,
                     on_event=_on_event,
                 )
             await event_queue.put(("done", result))

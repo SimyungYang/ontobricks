@@ -188,9 +188,7 @@ class OntologyParser:
         """Extract all OWL classes from the ontology.
 
         Classes annotated with ``ontobricks:isGroup true`` are excluded (they
-        are returned by :meth:`get_groups` instead).
-
-        Returns:
+        are returned by :meth:`get_groups` instead). Returns:
             List of dicts with 'uri', 'name', 'label', 'comment', 'emoji', 'parent', 'group', 'dashboard', 'dashboardParams', 'bridges', 'datasets', 'dataset', 'dataProperties'
         """
         from back.objects.ontology.ClassModel import ClassModel  # lazy: import cycle
