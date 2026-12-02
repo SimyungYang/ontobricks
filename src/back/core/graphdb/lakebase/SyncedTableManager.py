@@ -313,14 +313,42 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
     tables registered through the legacy API, so existing deployments keep
     working. Responses are reshaped to the legacy ``SyncedDatabaseTable``
     form (``data_synchronization_status``) the manager already reads.
+
+    With ``postgres_api=False`` (a manager bound to a Lakebase Provisioned
+    database instance) every call goes straight to the legacy API, exactly
+    as before this router existed.
     """
 
     _PG_PATH = "/api/2.0/postgres/synced_tables"
+    # Errors meaning the Postgres API is not usable here (not enabled on the
+    # workspace, or no such route) rather than "this table does not exist".
+    _PG_UNAVAILABLE_MARKERS = (
+        "endpoint_not_found",
+        "feature_disabled",
+        "not enabled",
+        "no api found",
+        "not implemented",
+        "501",
+    )
+
+    def __init__(self, workspace_client: Any, *, postgres_api: bool = True) -> None:
+        super().__init__(workspace_client)
+        self._postgres_api = postgres_api
+
+    @classmethod
+    def _use_legacy_after(cls, exc: Exception) -> bool:
+        """True when a Postgres-API failure should fall back to the legacy API."""
+        msg = str(exc).lower()
+        return SyncedTableManager._is_not_found(exc) or any(
+            marker in msg for marker in cls._PG_UNAVAILABLE_MARKERS
+        )
 
     def _pg_call(self, label: str, fn: Callable[[], Any]) -> Any:
         return _call_with_timeout(fn, _API_CALL_TIMEOUT_S, f"{label} (postgres)")
 
     def get_synced_database_table(self, *, name: str) -> Any:
+        if not self._postgres_api:
+            return super().get_synced_database_table(name=name)
         try:
             data = self._pg_call(
                 f"GET synced_tables/{name}",
@@ -329,7 +357,7 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
         except InfrastructureError:
             raise
         except Exception as exc:  # noqa: BLE001 - classified below
-            if not SyncedTableManager._is_not_found(exc):
+            if not self._use_legacy_after(exc):
                 raise
             return super().get_synced_database_table(name=name)
         return self._as_legacy(data or {})
@@ -339,7 +367,7 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
         name = body.get("name", "")
         spec = dict(body.get("spec") or {})
         project, branch = body.get("database_instance_name"), body.get("database_branch")
-        if not (project and branch):  # a database instance: no Postgres branch to target
+        if not (self._postgres_api and project and branch):  # no Postgres branch to target
             return super().create_synced_database_table(synced_table=body)
         spec["branch"] = f"projects/{project}/branches/{branch}"
         if body.get("logical_database_name"):
@@ -355,7 +383,7 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
         except InfrastructureError:
             raise
         except Exception as exc:  # noqa: BLE001 - classified below
-            if not SyncedTableManager._is_not_found(exc):
+            if not self._use_legacy_after(exc):
                 raise
             logger.info(
                 "Postgres synced-table API rejected %s (%s); retrying with the database API",
@@ -366,6 +394,9 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
         return self._as_legacy((data or {}).get("response") or {"name": name})
 
     def delete_synced_database_table(self, *, name: str, purge_data: bool = True) -> None:
+        if not self._postgres_api:
+            super().delete_synced_database_table(name=name, purge_data=purge_data)
+            return
         try:
             self._pg_call(
                 f"DELETE synced_tables/{name}",
@@ -374,7 +405,7 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
         except InfrastructureError:
             raise
         except Exception as exc:  # noqa: BLE001 - classified below
-            if not SyncedTableManager._is_not_found(exc):
+            if not self._use_legacy_after(exc):
                 raise
         super().delete_synced_database_table(name=name, purge_data=purge_data)
 
@@ -392,9 +423,9 @@ class _RoutedSyncedTablesAPI(_RestDatabaseAPI):
 class _CompatWorkspaceClient:
     """Thin wrapper that injects a REST-based ``.database`` when the SDK lacks one."""
 
-    def __init__(self, workspace_client: Any) -> None:
+    def __init__(self, workspace_client: Any, *, postgres_api: bool = True) -> None:
         self._wc = workspace_client
-        self.database = _RoutedSyncedTablesAPI(workspace_client)
+        self.database = _RoutedSyncedTablesAPI(workspace_client, postgres_api=postgres_api)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._wc, name)
@@ -431,8 +462,7 @@ class SyncedTableManager:
         self._client: Optional[Any] = None
         self._sleep = sleep or time.sleep
 
-    @staticmethod
-    def _default_factory() -> Any:
+    def _default_factory(self) -> Any:
         from databricks.sdk import WorkspaceClient
 
         w = WorkspaceClient()
@@ -453,7 +483,8 @@ class SyncedTableManager:
                 "for synced-table API (timeout=%ss)",
                 _API_CALL_TIMEOUT_S,
             )
-        return _CompatWorkspaceClient(w)
+        # A Provisioned instance (bound project, no branch) skips the Postgres API.
+        return _CompatWorkspaceClient(w, postgres_api=bool(self._branch or not self._project))
 
     def _w(self) -> Any:
         if self._client is None:

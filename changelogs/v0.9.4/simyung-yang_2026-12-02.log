@@ -45,3 +45,26 @@ Modified files:
 - src/front/static/global/js/i18n-ko.js
 
 Tests: full suite `uv run --frozen pytest -q -m "not scenario"` — 10585 passed, 338 skipped, 8 deselected; tests/units/architecture and tests/units/front/test_i18n.py re-run green after the baseline ratchet.
+
+## Lakebase Provisioned: keep synced-table calls on the database API
+
+Context: the synced-table router sent get/delete through the Postgres API
+first for every manager. On a Lakebase Provisioned instance (no branch) in a
+workspace where that API is not enabled, a non-404 error (FEATURE_DISABLED,
+ENDPOINT_NOT_FOUND, ...) would have surfaced instead of falling back. Same
+change as upstream PR databrickslabs/ontobricks#316.
+
+Changes:
+1. src/back/core/graphdb/lakebase/SyncedTableManager.py — a manager bound to
+   a Provisioned instance (project, no branch) never calls the Postgres API;
+   unbound managers fall back to the database API when the Postgres API is
+   not enabled; permission errors are not masked. `_default_factory` is an
+   instance method so the binding decides the route.
+2. tests/units/core/test_synced_tables_rest_api.py — Provisioned instance and
+   Postgres-API-unavailable cases.
+
+Modified files:
+- src/back/core/graphdb/lakebase/SyncedTableManager.py
+- tests/units/core/test_synced_tables_rest_api.py
+
+Tests: full suite `uv run --frozen pytest -q -m "not scenario"` — 10594 passed, 338 skipped, 8 deselected.
