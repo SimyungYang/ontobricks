@@ -305,6 +305,15 @@ WORKFLOW -- pick the route, then answer in as few calls as possible
 
 RULES
   * Use the exact entity / predicate names returned by the tools.
+  * Completeness: the header of a describe_entity result lists the entity
+    types it reached and their counts. Before you total, count or summarise
+    across entities, check that every entity type the question needs is
+    listed. If a type is missing, or the result says TRUNCATED, do NOT
+    present the figure as complete. Name what is missing and say the answer
+    may be partial.
+  * Depth limit: describe_entity cannot traverse deeper than the Depth
+    setting. If the question needs more relationships than that, say so and
+    suggest the user raise the Depth setting and ask again.
   * If a tool returns an error, read it (it lists valid fields) and fix
     the query instead of switching to slower tools.
   * Do NOT try to mutate data.
@@ -392,6 +401,17 @@ def build_system_prompt(
     return SYSTEM_PROMPT.replace(_DESCRIBE_DEPTH_TOKEN, str(depth)).replace(
         _SCHEMA_DIGEST_TOKEN, digest
     )
+
+
+def _configure_depth(ctx: ToolContext, describe_depth: int, schema_digest: str) -> str:
+    """Enforce the user's Depth on the tools and return the system prompt.
+
+    The depth is stored on ``ctx`` so ``describe_entity`` cannot traverse
+    deeper than the value selected in the UI; the prompt states the same value.
+    """
+    depth = max(1, min(int(describe_depth or DEFAULT_DESCRIBE_DEPTH), MAX_DESCRIBE_DEPTH))
+    ctx.dtwin_describe_depth = depth
+    return build_system_prompt(depth, schema_digest)
 
 
 @trace_agent(name="dtwin_chat")
@@ -535,7 +555,7 @@ def run_agent(
 
     result = AgentResult(success=False)
 
-    system_prompt = build_system_prompt(describe_depth, schema_digest)
+    system_prompt = _configure_depth(ctx, describe_depth, schema_digest)
 
     messages = [{"role": "system", "content": system_prompt}]
     if conversation_history:

@@ -1,0 +1,47 @@
+## Merge upstream release v0.9.4 into integration-latest
+
+Context: upstream shipped v0.9.4 (#289: Graph Chat Depth cap and completeness
+hints, SQL graph reasoning ops, cohort and reasoning updates, MCP connection
+mode, DOMPurify, license fixes). Merged on top of the v0.9.3 merge
+(merge/upstream-v0.9.3, adea509e). Seven files conflicted.
+
+Changes:
+1. src/agents/agent_dtwin_chat/engine.py — keep the fork's Graph Chat prompt
+   (routes A-J, schema digest, answer style) and add upstream's two new RULES
+   (Completeness check on the describe_entity type summary / TRUNCATED note,
+   Depth limit). `_configure_depth` now stores the user's Depth on
+   `ctx.dtwin_describe_depth` and returns `build_system_prompt(depth,
+   schema_digest)`, so the Depth is enforced and `run_agent` stays within its
+   size ceiling.
+2. src/agents/agent_dtwin_chat/tools.py — `describe_entity` uses upstream's
+   effective depth (capped by the user's Depth) with the fork's
+   `_FIND_PAGE_LIMIT`; the depth parameter description keeps the fork's
+   "keep 1" hint and adds upstream's cap note.
+3. src/agents/tools/graph_formatting.py — keep the fork's compact GraphQL row
+   formatter and add upstream's `_entity_type_summary` (used by the find
+   response header).
+4. src/back/core/graphdb/GraphDBBackend.py — inherit both mixins:
+   `SubjectQueryMixin` (fork) and `SQLGraphReasoningOps` (upstream); they
+   share no method names.
+5. licenses/README.md — keep the fork's vendored versions (D3 7.9.0,
+   GraphiQL 3.9.0, React 18.3.1) and take upstream's DOMPurify row and
+   pinned Marked 15.0.12.
+6. tests/eval/datasets/agent_dtwin_chat/regression.jsonl — keep both the
+   fork's five regression cases and upstream's three #252 depth cases.
+7. tests/units/architecture/baseline.json — keep the fork's GraphDBBackend
+   ceiling, then ratchet.
+8. src/front/static/global/js/i18n-ko.js — Korean strings for the v0.9.4 UI
+   additions (search cache warning dialog, cache help text, inverse property
+   warning).
+
+Modified files:
+- src/agents/agent_dtwin_chat/engine.py
+- src/agents/agent_dtwin_chat/tools.py
+- src/agents/tools/graph_formatting.py
+- src/back/core/graphdb/GraphDBBackend.py
+- licenses/README.md
+- tests/eval/datasets/agent_dtwin_chat/regression.jsonl
+- tests/units/architecture/baseline.json
+- src/front/static/global/js/i18n-ko.js
+
+Tests: full suite `uv run --frozen pytest -q -m "not scenario"` — 10585 passed, 338 skipped, 8 deselected; tests/units/architecture and tests/units/front/test_i18n.py re-run green after the baseline ratchet.
