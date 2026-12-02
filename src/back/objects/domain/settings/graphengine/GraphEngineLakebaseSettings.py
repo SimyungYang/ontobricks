@@ -543,8 +543,8 @@ class GraphEngineLakebaseSettings:
             ge = lakebase_section(
                 _ss.global_config_service.get_graph_engine_config(host, token, registry_cfg)
             )
-            branch_path = resolve_lakebase_branch_path(  # bare name + saved project
-                {**ge, "lakebase_branch": branch_path or ge.get("lakebase_branch")})
+            saved = {**ge, "lakebase_branch": branch_path or ge.get("lakebase_branch")}
+            branch_path = resolve_lakebase_branch_path(saved)  # bare name + saved project
             if not database:
                 database = (ge.get("database") or "").strip()
         except Exception:  # noqa: BLE001

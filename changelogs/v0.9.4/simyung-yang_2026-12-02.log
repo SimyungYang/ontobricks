@@ -68,3 +68,68 @@ Modified files:
 - tests/units/core/test_synced_tables_rest_api.py
 
 Tests: full suite `uv run --frozen pytest -q -m "not scenario"` — 10594 passed, 338 skipped, 8 deselected.
+
+## Review feedback on the upstream loopback, global-config and Lakebase fixes
+
+Context: maintainer review of the three upstream PRs carrying the loopback
+header, global-config read and Lakebase fixes already in this branch. The
+same final code as the PR branches is applied here; fork-only code around
+these files (Graph Chat schema digest) is kept.
+
+Changes:
+1. src/api/routers/internal/dtwin.py — `loopback_forwarded_headers` is
+   imported lazily inside chat, chat/stream and metrics/interpret, like the
+   other agent imports. metrics/interpret forwards the same header set as chat
+   (x-forwarded-*, x-real-*, x-csrf-token, referer).
+2. src/back/objects/session/GlobalConfigService.py — `_read_store()` returns
+   `(data, read_ok)` for its own call and the cache only holds successful
+   reads (no shared `_cache_ok` flag). A failed read serves the last
+   successful read whatever its age (the 30-minute stale ceiling is gone), or
+   the empty template when nothing was ever read, retried after 10 s. Saves
+   and the scoped updates (`set_ui_branding`, `set_delta_warehouse_id`, via new
+   `_save_merged()`) refuse to write unless their own read succeeded and merge
+   into that read, never into the cache. New `invalidate()`.
+3. src/back/objects/registry/schedule/BuildScheduler.py — uses
+   `global_config_service.invalidate()`.
+4. src/back/core/graphdb/lakebase/SyncedTableManager.py — create falls back to
+   the database API only when the Postgres API cannot serve the
+   project/branch, logs the original error at warning and raises it when the
+   database API fails too; errors are classified by SDK error code / HTTP
+   status (also for the raw-requests path), not message substrings; the
+   database delete is skipped after a successful Postgres delete; the Postgres
+   delete has no purge option (documented, warning on `purge_data=False`).
+5. src/api/routers/internal/settings.py,
+   src/front/static/config/js/settings.js,
+   src/back/objects/domain/settings/graphengine/GraphEngineLakebaseSettings.py
+   — the schema picker sends the form's project and the route joins a bare
+   form branch with it; `_graph_engine_auth` joins a bare branch with the
+   saved project (black-clean).
+6. src/back/core/graphdb/lakebase/_companion_ddl.py tests — the flat-store
+   migration test patches the schema access check instead of extending its
+   `fetchone` sequence; new test that no triple table is created when the
+   schema is not writable.
+7. Tests: tests/units/settings/test_graph_engine_config.py,
+   tests/units/settings/test_ui_branding.py,
+   tests/units/settings/test_delta_warehouse_config.py,
+   tests/units/settings/test_v090_graph_engine_lakebase.py,
+   tests/units/core/test_synced_tables_rest_api.py,
+   tests/units/core/test_companion_ddl_schema_access.py,
+   tests/units/core/test_lakebase_flat_store.py.
+
+Modified files:
+- src/api/routers/internal/dtwin.py
+- src/api/routers/internal/settings.py
+- src/back/core/graphdb/lakebase/SyncedTableManager.py
+- src/back/objects/domain/settings/graphengine/GraphEngineLakebaseSettings.py
+- src/back/objects/registry/schedule/BuildScheduler.py
+- src/back/objects/session/GlobalConfigService.py
+- src/front/static/config/js/settings.js
+- tests/units/core/test_companion_ddl_schema_access.py
+- tests/units/core/test_lakebase_flat_store.py
+- tests/units/core/test_synced_tables_rest_api.py
+- tests/units/settings/test_delta_warehouse_config.py
+- tests/units/settings/test_graph_engine_config.py
+- tests/units/settings/test_ui_branding.py
+- tests/units/settings/test_v090_graph_engine_lakebase.py
+
+Tests: full suite `uv run --frozen pytest -q -m "not scenario"` — 10623 passed, 338 skipped, 8 deselected.

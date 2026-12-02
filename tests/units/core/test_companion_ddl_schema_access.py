@@ -15,6 +15,7 @@ import pytest
 
 from back.core.errors import InfrastructureError
 from back.core.graphdb.lakebase._companion_ddl import (
+    _create_triple_table,
     ensure_companion,
     ensure_schema_writable,
 )
@@ -59,3 +60,15 @@ def test_companion_is_not_created_when_schema_is_not_writable() -> None:
     with pytest.raises(InfrastructureError):
         ensure_companion(cur, "graph_schema", "domain_v1__app")
     assert not any("CREATE TABLE" in s for s in _statements(cur))
+
+
+@pytest.mark.unit
+def test_triple_table_is_not_created_when_schema_is_not_writable() -> None:
+    cur = MagicMock()
+    cur.fetchone.return_value = None  # the schema access check fails
+
+    with pytest.raises(InfrastructureError):
+        _create_triple_table(cur, "graph_schema", "domain_v1__app")
+    statements = _statements(cur)
+    assert any("CREATE SCHEMA IF NOT EXISTS" in s for s in statements)
+    assert not any("CREATE TABLE" in s for s in statements)

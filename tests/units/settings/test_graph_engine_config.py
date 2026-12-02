@@ -6,6 +6,7 @@ SettingsService orchestration, and GraphDBFactory engine resolution.
 
 import importlib
 import time
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import patch, MagicMock
@@ -70,8 +71,7 @@ class TestGraphEngineSelectionRemovedFromGlobal:
 #  read, the service used to fall back to ``_empty()`` and overwrite
 #  the previously-cached config. Every downstream caller then re-hit
 #  the slow backend, compounding the outage. The service now keeps
-#  the last-good cache for ``_STALE_CACHE_TTL`` and serves it on
-#  failure.
+#  the last successful read and serves it on failure.
 # ---------------------------------------------------------------
 
 
@@ -118,7 +118,7 @@ class TestGlobalConfigStaleWhileRevalidate:
 
 
 class TestGlobalConfigFailedLoad:
-    """A failed read must not be cached or saved as if it were the config.
+    """A failed read must not be cached, served, or saved as if it were the config.
 
     Regression: a Lakebase cold start made one read fail; the empty template
     was then served as the config for the full cache TTL (graph schema and
@@ -126,60 +126,98 @@ class TestGlobalConfigFailedLoad:
     window would have written the template over the stored config.
     """
 
+    GOOD = {"warehouse_id": "wh", "graph_engine_config": {"lakebase": {"schema": "g"}}}
+
     @staticmethod
-    def _stores():
-        good = {"warehouse_id": "wh", "graph_engine_config": {"lakebase": {"schema": "g"}}}
-        ok = MagicMock(backend="lakebase")
-        ok.load_global_config.return_value = good
-        fail = MagicMock(backend="lakebase")
-        fail.load_global_config.side_effect = RuntimeError("connection refused")
-        fail.save_global_config.return_value = (True, "")  # writes would succeed
-        return good, ok, fail
+    def _clock(now):
+        """Patch ``time`` in the service module's namespace only."""
+        return patch.object(_svc_mod, "time", SimpleNamespace(time=lambda: now))
 
-    def test_failed_read_is_retried_on_the_next_load(self):
+    def _load(self, svc, store, now):
+        with patch.object(svc, "_store_for", return_value=store), self._clock(now):
+            return svc.load("h", "t", REGISTRY_CFG)
+
+    def _ok_store(self):
+        store = MagicMock(backend="lakebase")
+        store.load_global_config.return_value = dict(self.GOOD)
+        store.save_global_config.return_value = (True, "")
+        return store
+
+    @staticmethod
+    def _failing_store():
+        store = MagicMock(backend="lakebase")
+        store.load_global_config.side_effect = RuntimeError("connection refused")
+        store.save_global_config.return_value = (True, "")  # a write would succeed
+        return store
+
+    def test_failed_read_without_prior_config_serves_the_template(self):
         svc = GlobalConfigService()
-        good, ok, fail = self._stores()
-        with patch.object(svc, "_store_for", return_value=fail):
+        with patch.object(svc, "_store_for", return_value=self._failing_store()):
             assert svc.load("h", "t", REGISTRY_CFG) == GlobalConfigService._empty()
-        with patch.object(svc, "_store_for", return_value=ok), patch(
-            "back.objects.session.GlobalConfigService.time.time",
-            return_value=time.time() + _svc_mod._FAILED_LOAD_RETRY_S + 1,
-        ):
-            assert svc.load("h", "t", REGISTRY_CFG) == good
 
-    def test_failed_read_is_not_promoted_to_a_stale_config(self):
+    def test_failed_read_is_not_retried_inside_the_retry_window(self):
         svc = GlobalConfigService()
-        _, _, fail = self._stores()
-        with patch.object(svc, "_store_for", return_value=fail):
+        fail = self._failing_store()
+        self._load(svc, fail, 1000.0)
+        self._load(svc, fail, 1005.0)
+        assert fail.load_global_config.call_count == 1
+
+    def test_failed_read_is_retried_after_the_retry_window(self):
+        svc = GlobalConfigService()
+        self._load(svc, self._failing_store(), 1000.0)
+        later = 1000.0 + _svc_mod._FAILED_LOAD_RETRY_S + 1
+        assert self._load(svc, self._ok_store(), later) == self.GOOD
+
+    def test_failed_read_serves_the_last_good_config_whatever_its_age(self):
+        svc = GlobalConfigService()
+        self._load(svc, self._ok_store(), 1000.0)
+        hours_later = 1000.0 + 6 * 3600
+        assert self._load(svc, self._failing_store(), hours_later) == self.GOOD
+
+    def test_graph_engine_config_survives_a_failed_read(self):
+        svc = GlobalConfigService()
+        self._load(svc, self._ok_store(), 1000.0)
+        later = 1000.0 + _svc_mod._CACHE_TTL + 1
+        fail = self._failing_store()
+        with patch.object(svc, "_store_for", return_value=fail), self._clock(later):
+            cfg = svc.get_graph_engine_config("h", "t", REGISTRY_CFG)
+        assert cfg["lakebase"]["schema"] == "g"
+
+    def test_invalidate_keeps_the_last_good_config_as_fallback(self):
+        svc = GlobalConfigService()
+        with patch.object(svc, "_store_for", return_value=self._ok_store()):
             svc.load("h", "t", REGISTRY_CFG)
-            # A second failure must not serve the template as last-good config.
-            svc.load("h", "t", REGISTRY_CFG, force=True)
+        svc.invalidate()
+        with patch.object(svc, "_store_for", return_value=self._failing_store()):
+            assert svc.load("h", "t", REGISTRY_CFG) == self.GOOD
+
+    def test_save_is_refused_when_its_own_read_fails_despite_a_fresh_cache(self):
+        svc = GlobalConfigService()
+        with patch.object(svc, "_store_for", return_value=self._ok_store()):
+            svc.load("h", "t", REGISTRY_CFG)  # fresh, successful cache
+        fail = self._failing_store()
+        with patch.object(svc, "_store_for", return_value=fail):
             ok, _ = svc._save("h", "t", REGISTRY_CFG, {"warehouse_id": "new"})
         assert ok is False
-
-    def test_failure_after_the_stale_window_is_not_cached_as_good(self):
-        svc = GlobalConfigService()
-        good, ok, fail = self._stores()
-        with patch.object(svc, "_store_for", return_value=ok):
-            svc.load("h", "t", REGISTRY_CFG)
-        later = time.time() + _svc_mod._STALE_CACHE_TTL + 1
-        with patch.object(svc, "_store_for", return_value=fail), patch(
-            "back.objects.session.GlobalConfigService.time.time", return_value=later
-        ):
-            assert svc.load("h", "t", REGISTRY_CFG) == GlobalConfigService._empty()
-        with patch.object(svc, "_store_for", return_value=ok), patch(
-            "back.objects.session.GlobalConfigService.time.time",
-            return_value=later + _svc_mod._FAILED_LOAD_RETRY_S + 1,
-        ):
-            assert svc.load("h", "t", REGISTRY_CFG) == good
+        fail.save_global_config.assert_not_called()
 
     def test_save_is_refused_when_the_current_config_cannot_be_read(self):
         svc = GlobalConfigService()
-        _, _, fail = self._stores()
+        fail = self._failing_store()
         with patch.object(svc, "_store_for", return_value=fail):
-            ok, msg = svc._save("h", "t", REGISTRY_CFG, {"warehouse_id": "new"})
+            ok, _ = svc._save("h", "t", REGISTRY_CFG, {"warehouse_id": "new"})
         assert ok is False
         fail.save_global_config.assert_not_called()
+
+    def test_save_decides_from_its_own_read_not_from_another_requests_failure(self):
+        svc = GlobalConfigService()
+        svc._failed_ts = time.time()  # another request's read just failed
+        store = self._ok_store()
+        with patch.object(svc, "_store_for", return_value=store):
+            ok, _ = svc._save("h", "t", REGISTRY_CFG, {"default_emoji": "x"})
+        assert ok is True
+        saved = store.save_global_config.call_args[0][0]
+        assert saved["graph_engine_config"] == self.GOOD["graph_engine_config"]
 
     def test_first_save_on_an_empty_registry_is_allowed(self):
         svc = GlobalConfigService()
@@ -189,6 +227,27 @@ class TestGlobalConfigFailedLoad:
         with patch.object(svc, "_store_for", return_value=store):
             ok, _ = svc._save("h", "t", REGISTRY_CFG, {"warehouse_id": "new"})
         assert ok is True
+
+    def test_scoped_branding_update_is_refused_when_the_read_fails(self):
+        svc = GlobalConfigService()
+        with patch.object(svc, "_store_for", return_value=self._ok_store()):
+            svc.load("h", "t", REGISTRY_CFG)
+        fail = self._failing_store()
+        with patch.object(svc, "_store_for", return_value=fail):
+            ok, _ = svc.set_ui_branding("h", "t", REGISTRY_CFG, {"app_title": "Acme"})
+        assert ok is False
+        fail.save_global_config.assert_not_called()
+
+    def test_scoped_warehouse_update_merges_into_the_store_not_the_cache(self):
+        svc = GlobalConfigService()
+        svc._cache = {"graph_engine_config": {"lakebase": {"schema": "stale"}}}
+        svc._cache_ts = time.time()
+        store = self._ok_store()
+        with patch.object(svc, "_store_for", return_value=store):
+            ok, _ = svc.set_delta_warehouse_id("h", "t", REGISTRY_CFG, "wh-delta")
+        assert ok is True
+        saved = store.save_global_config.call_args[0][0]["graph_engine_config"]
+        assert saved["lakebase"]["schema"] == "g"
 
 
 # ---------------------------------------------------------------

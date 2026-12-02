@@ -10,7 +10,6 @@ import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request, Depends, Query
-from agents.tools.loopback_http import loopback_forwarded_headers
 from back.core.logging import get_logger
 from back.core.errors import (
     InfrastructureError,
@@ -644,6 +643,8 @@ async def interpret_graph_metrics(
     before producing its structured insights.
     Returns ``{ success, sections: [{ title, body | items }] }``.
     """
+    from agents.tools.loopback_http import loopback_forwarded_headers
+
     try:
         data = await request.json()
         domain = get_domain(session_mgr)
@@ -2076,6 +2077,7 @@ async def dtwin_assistant_chat(
 
     from api.routers.internal._helpers import map_route_errors
     from agents.agent_dtwin_chat import run_agent as run_chat_agent
+    from agents.tools.loopback_http import loopback_forwarded_headers
 
     data = await request.json()
     user_message = (data.get("message") or "").strip()
@@ -2116,7 +2118,6 @@ async def dtwin_assistant_chat(
     # Forward the caller's session cookies so the loopback routes
     # resolve the same user session and active domain.
     session_cookies = dict(request.cookies or {})
-
     session_headers = loopback_forwarded_headers(request.headers)
 
     domain_name = _chat_resolve_domain_name(domain)
@@ -2208,6 +2209,7 @@ async def dtwin_assistant_chat_stream(
     from api.routers.internal._helpers import map_route_errors
     from agents.agent_dtwin_chat import run_agent as run_chat_agent
     from agents.engine_base import AgentStep
+    from agents.tools.loopback_http import loopback_forwarded_headers
 
     data = await request.json()
     user_message = (data.get("message") or "").strip()
@@ -2239,7 +2241,6 @@ async def dtwin_assistant_chat_stream(
     app_port = os.environ.get("DATABRICKS_APP_PORT") or os.environ.get("PORT") or "8000"
     base_url = f"http://localhost:{app_port}"
     session_cookies = dict(request.cookies or {})
-
     session_headers = loopback_forwarded_headers(request.headers)
 
     domain_name = _chat_resolve_domain_name(domain)

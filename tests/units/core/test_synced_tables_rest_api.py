@@ -11,6 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import requests
+from databricks.sdk.errors import (
+    DatabricksError,
+    NotFound,
+    NotImplemented as SDKNotImplemented,
+    PermissionDenied,
+    ResourceDoesNotExist,
+)
 
 from back.core.graphdb.lakebase.SyncedTableManager import (
     SyncedTableManager,
@@ -107,12 +115,24 @@ class TestCreate:
         )
         assert synced.name == FQN
 
-    def test_falls_back_to_database_api_when_postgres_project_is_unknown(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ResourceDoesNotExist(
+                "Project 'onto' does not exist", error_code="RESOURCE_DOES_NOT_EXIST"
+            ),
+            NotFound(
+                "Branch projects/onto/branches/production not found",
+                error_code="NOT_FOUND",
+            ),
+            # Raw ``requests`` fallback of ``_do``: 404 on the route, no error code.
+            ValueError("404 Not Found: /api/2.0/postgres/synced_tables"),
+        ],
+    )
+    def test_falls_back_to_database_api_when_postgres_project_is_unknown(self, error):
         db, api = _database(
             {
-                ("POST", "/api/2.0/postgres/synced_tables"): ValueError(
-                    "404 Not Found: project"
-                ),
+                ("POST", "/api/2.0/postgres/synced_tables"): error,
                 ("POST", "/api/2.0/database/synced_tables"): {"name": FQN},
             }
         )
@@ -121,6 +141,44 @@ class TestCreate:
             "/api/2.0/postgres/synced_tables",
             "/api/2.0/database/synced_tables",
         ]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            NotFound(
+                "Table 'cat.src.triplestore_v1' does not exist",
+                error_code="TABLE_DOES_NOT_EXIST",
+            ),
+            NotFound(
+                "Catalog 'cat' does not exist", error_code="CATALOG_DOES_NOT_EXIST"
+            ),
+            ResourceDoesNotExist(
+                "Pipeline 'pipe-9' does not exist", error_code="RESOURCE_DOES_NOT_EXIST"
+            ),
+        ],
+    )
+    def test_other_missing_resources_are_not_retried_on_database_api(self, error):
+        db, api = _database({("POST", "/api/2.0/postgres/synced_tables"): error})
+        with pytest.raises(NotFound):
+            db.create_synced_database_table(synced_table=_legacy_payload())
+        assert len(api.calls) == 1
+
+    def test_postgres_error_is_reported_when_the_database_api_fails_too(self):
+        pg_error = ResourceDoesNotExist(
+            "Project 'onto' does not exist", error_code="RESOURCE_DOES_NOT_EXIST"
+        )
+        db, _ = _database(
+            {
+                ("POST", "/api/2.0/postgres/synced_tables"): pg_error,
+                ("POST", "/api/2.0/database/synced_tables"): RuntimeError(
+                    "Database instance is not found"
+                ),
+            }
+        )
+        with pytest.raises(ResourceDoesNotExist) as exc:
+            db.create_synced_database_table(synced_table=_legacy_payload())
+        assert exc.value is pg_error
+        assert "Database instance is not found" in str(exc.value.__cause__)
 
     def test_instance_without_branch_uses_database_api_directly(self):
         db, api = _database(
@@ -175,7 +233,7 @@ class TestGetAndDelete:
         with pytest.raises(ValueError, match="not found"):
             db.get_synced_database_table(name=FQN)
 
-    def test_delete_removes_from_both_apis(self):
+    def test_delete_skips_the_database_api_after_a_postgres_delete(self):
         db, api = _database(
             {
                 ("DELETE", f"/api/2.0/postgres/synced_tables/{FQN}"): {"done": True},
@@ -183,10 +241,40 @@ class TestGetAndDelete:
             }
         )
         db.delete_synced_database_table(name=FQN)
-        assert sorted(c[1] for c in api.calls) == [
-            f"/api/2.0/database/synced_tables/{FQN}",
-            f"/api/2.0/postgres/synced_tables/{FQN}",
-        ]
+        assert [c[1] for c in api.calls] == [f"/api/2.0/postgres/synced_tables/{FQN}"]
+
+    def test_postgres_delete_sends_no_purge_option(self):
+        db, api = _database(
+            {("DELETE", f"/api/2.0/postgres/synced_tables/{FQN}"): {"done": True}}
+        )
+        db.delete_synced_database_table(name=FQN, purge_data=False)
+        assert "query" not in api.calls[0][2]
+
+    def test_delete_of_a_legacy_table_falls_back_and_keeps_purge_data(self):
+        db, api = _database(
+            {
+                ("DELETE", f"/api/2.0/postgres/synced_tables/{FQN}"): NotFound(
+                    "synced table not found", error_code="NOT_FOUND"
+                ),
+                ("DELETE", f"/api/2.0/database/synced_tables/{FQN}"): {},
+            }
+        )
+        db.delete_synced_database_table(name=FQN, purge_data=False)
+        method, path, kwargs = api.calls[-1]
+        assert path == f"/api/2.0/database/synced_tables/{FQN}"
+        assert kwargs["query"] == {"purge_data": "false"}
+
+    def test_delete_permission_error_is_not_masked(self):
+        db, api = _database(
+            {
+                ("DELETE", f"/api/2.0/postgres/synced_tables/{FQN}"): PermissionDenied(
+                    "caller cannot delete", error_code="PERMISSION_DENIED"
+                ),
+            }
+        )
+        with pytest.raises(PermissionDenied):
+            db.delete_synced_database_table(name=FQN)
+        assert len(api.calls) == 1
 
 
 def _provisioned_database(
@@ -273,34 +361,82 @@ class TestProvisionedInstance:
         ]
 
 
+def _http_error(status: int, error_code: str = "") -> requests.HTTPError:
+    """An ``HTTPError`` as raised by the raw ``requests`` path of ``_do``."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = (
+        f'{{"error_code": "{error_code}", "message": "x"}}'.encode()
+        if error_code
+        else b""
+    )
+    return requests.HTTPError(f"{status} error", response=response)
+
+
 @pytest.mark.unit
 class TestPostgresAPIUnavailable:
-    """An unbound manager falls back when the Postgres API is not enabled."""
+    """An unbound manager falls back when the Postgres API is not enabled.
+
+    The decision uses the structured error (SDK ``error_code`` / HTTP status,
+    or the raw ``requests`` response), never substrings of the message.
+    """
 
     @pytest.mark.parametrize(
         "error",
         [
-            "FEATURE_DISABLED: Lakebase Autoscaling is not enabled for this workspace",
-            "ENDPOINT_NOT_FOUND: No API found for 'GET /postgres/synced_tables'",
+            DatabricksError(
+                "Lakebase Autoscaling is not enabled for this workspace",
+                error_code="FEATURE_DISABLED",
+            ),
+            NotFound(
+                "No API found for 'GET /postgres/synced_tables'",
+                error_code="ENDPOINT_NOT_FOUND",
+            ),
+            SDKNotImplemented("not implemented"),
+            _http_error(501),
+            _http_error(400, "FEATURE_DISABLED"),
         ],
     )
     def test_get_falls_back_to_the_database_api(self, error):
         db, api = _database(
             {
-                ("GET", f"/api/2.0/postgres/synced_tables/{FQN}"): RuntimeError(error),
+                ("GET", f"/api/2.0/postgres/synced_tables/{FQN}"): error,
                 ("GET", f"/api/2.0/database/synced_tables/{FQN}"): _LEGACY_TABLE,
             }
         )
         db.get_synced_database_table(name=FQN)
         assert api.calls[-1][1] == f"/api/2.0/database/synced_tables/{FQN}"
 
-    def test_permission_errors_are_not_masked(self):
-        db, _ = _database(
+    @pytest.mark.parametrize(
+        "error",
+        [
+            DatabricksError(
+                "PERMISSION_DENIED: caller cannot read the synced table",
+                error_code="PERMISSION_DENIED",
+            ),
+            # The old substring markers matched "501" and "not enabled" anywhere.
+            PermissionDenied(
+                "denied (request id 5015-not enabled-for-you)",
+                error_code="PERMISSION_DENIED",
+            ),
+            RuntimeError("FEATURE_DISABLED: an unstructured error is not classified"),
+            _http_error(403, "PERMISSION_DENIED"),
+        ],
+    )
+    def test_other_errors_are_not_masked(self, error):
+        db, api = _database({("GET", f"/api/2.0/postgres/synced_tables/{FQN}"): error})
+        with pytest.raises(type(error)):
+            db.get_synced_database_table(name=FQN)
+        assert len(api.calls) == 1
+
+    def test_create_falls_back_when_the_postgres_api_is_disabled(self):
+        db, api = _database(
             {
-                ("GET", f"/api/2.0/postgres/synced_tables/{FQN}"): RuntimeError(
-                    "PERMISSION_DENIED: caller cannot read the synced table"
+                ("POST", "/api/2.0/postgres/synced_tables"): DatabricksError(
+                    "not enabled", error_code="FEATURE_DISABLED"
                 ),
+                ("POST", "/api/2.0/database/synced_tables"): {"name": FQN},
             }
         )
-        with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
-            db.get_synced_database_table(name=FQN)
+        db.create_synced_database_table(synced_table=_legacy_payload())
+        assert api.calls[-1][1] == "/api/2.0/database/synced_tables"
