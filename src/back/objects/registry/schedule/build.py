@@ -148,16 +148,16 @@ def _apply_synced_pipeline(
         synced_uc,
         task_log_prefix=f"Scheduled build [{domain_name}]",
     )
-    from back.core.graphdb.lakebase._companion_ddl import LAKEFLOW_SYNC_PRIMARY_KEY
+    from back.core.graphdb.lakebase import LakeflowSyncSource
 
-    mgr.ensure(
-        synced_uc,
-        source_table_full_name=view_table,
-        primary_key_columns=list(LAKEFLOW_SYNC_PRIMARY_KEY),
-        sync_mode=store.sync_table_mode,
-    )
+    sync_source = LakeflowSyncSource(src, view_table, store.sync_table_mode)
+    synced_uc = getattr(sync_source.register(mgr, synced_uc), "name", None) or synced_uc
     store.ensure_synced_companion(graph_name)
-    state = mgr.trigger_and_wait(synced_uc, timeout_s=store.sync_timeout_s)
+    state = mgr.trigger_and_wait(
+        synced_uc,
+        timeout_s=store.sync_timeout_s,
+        full_refresh=sync_source.full_refresh,
+    )
     logger.info(
         "Scheduled build [%s]: synced table %s state=%s",
         domain_name,

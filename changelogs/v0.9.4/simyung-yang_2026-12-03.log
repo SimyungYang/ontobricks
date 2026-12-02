@@ -1,0 +1,64 @@
+## feat(lakebase): choose Snapshot or Incremental for the managed Lakeflow sync
+
+Context:
+Every Lakebase build with managed sync recopied the whole graph: the synced
+table read the R2RML view (no Change Data Feed), so only the Snapshot schedule
+could run. When a rebuild changes a few triples, copying all of them into
+Lakebase is most of the build time. A triggered sync applies only the change
+feed, but writes rows about ten times slower than a snapshot, so it pays off
+only for small change rates. The schedule is now an option: Snapshot (default,
+unchanged behaviour) or Incremental.
+
+Changes:
+1. src/back/core/graphdb/lakebase/LakeflowSyncSource.py (new) — prepares the
+   Lakeflow source per `sync_table_mode`. Snapshot syncs the view and drops a
+   leftover `<view>_cdf`. Incremental creates `<view>_cdf` (Delta, Change Data
+   Feed on, clustered by predicate/subject) and MERGEs the view into it on the
+   synced-table primary key (insert new triples, delete vanished ones; matched
+   rows are untouched). `register()` ensures the synced table and recreates a
+   registration whose source or schedule belongs to the other mode, including
+   a ghost-reservation fallback name. Identifiers are backtick-quoted.
+2. src/back/core/graphdb/lakebase/LakebaseBase.py — `normalize_sync_table_mode`
+   accepts `triggered`; `continuous` is coerced to `triggered` (the source only
+   changes on build). Adds `SYNC_TABLE_SNAPSHOT` / `SYNC_TABLE_TRIGGERED`.
+3. src/back/core/graphdb/lakebase/SyncedTableManager.py — `trigger_refresh` and
+   `trigger_and_wait` take `full_refresh` (default True); Incremental passes
+   False so the pipeline applies only the change feed.
+4. src/back/objects/digitaltwin/build/_build_pipeline.py,
+   src/back/objects/registry/schedule/build.py — interactive and scheduled
+   builds register through `LakeflowSyncSource` and refresh with its
+   `full_refresh`. The scheduled build now also follows a fallback synced-table
+   name, like the interactive build.
+5. src/front/templates/settings.html, src/front/static/config/js/settings.js,
+   src/front/static/global/js/i18n-ko.js — Settings → Lakebase → Managed sync
+   options → Lakeflow schedule offers "Incremental"; help text explains when
+   it pays off and that switching recreates the synced table.
+6. docs/backend.md, docs/architecture.md, docs/deployment.md,
+   docs/user-guide.md — describe both schedules.
+7. tests/units/core/test_lakeflow_sync_source.py (new) and updated tests for
+   the config keys, settings defaults, global config and refresh flag.
+
+Verification on a SQL warehouse (scratch tables, dropped afterwards): the
+generated CREATE TABLE and MERGE run as-is; after deleting one source triple
+and adding one, the change feed held exactly 1 delete + 1 insert, and a MERGE
+with no source change committed 0 changed rows.
+
+Modified files:
+- src/back/core/graphdb/lakebase/LakeflowSyncSource.py (new)
+- src/back/core/graphdb/lakebase/LakebaseBase.py
+- src/back/core/graphdb/lakebase/SyncedTableManager.py
+- src/back/core/graphdb/lakebase/__init__.py
+- src/back/objects/digitaltwin/build/_build_pipeline.py
+- src/back/objects/registry/schedule/build.py
+- src/front/templates/settings.html
+- src/front/static/config/js/settings.js
+- src/front/static/global/js/i18n-ko.js
+- docs/backend.md, docs/architecture.md, docs/deployment.md, docs/user-guide.md
+- tests/units/core/test_lakeflow_sync_source.py (new)
+- tests/units/core/test_synced_table_manager.py
+- tests/units/front/test_settings_lakebase_sync_defaults.py
+- tests/units/graphdb/test_graph_engine_config_keys.py
+- tests/units/settings/test_graph_engine_config.py
+
+Test result:
+uv run --frozen pytest -q -m "not scenario" — 10645 passed, 338 skipped, 8 deselected.

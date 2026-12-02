@@ -1098,16 +1098,12 @@ class _BuildPipeline:
                 self.view_table,
                 self.store.sync_table_mode,
             )
-            from back.core.graphdb.lakebase._companion_ddl import (
-                LAKEFLOW_SYNC_PRIMARY_KEY,
-            )
+            from back.core.graphdb.lakebase import LakeflowSyncSource
 
-            _synced_obj = mgr.ensure(
-                synced_uc,
-                source_table_full_name=self.view_table,
-                primary_key_columns=list(LAKEFLOW_SYNC_PRIMARY_KEY),
-                sync_mode=self.store.sync_table_mode,
+            sync_source = LakeflowSyncSource(
+                self.source_client, self.view_table, self.store.sync_table_mode
             )
+            _synced_obj = sync_source.register(mgr, synced_uc)
             # ensure() may have used a fallback name (ghost control-plane state);
             # extract the actual UC FQN from the returned object so downstream
             # steps (trigger_and_wait, ensure_synced_union_view) use the right name.
@@ -1228,6 +1224,7 @@ class _BuildPipeline:
             state = mgr.trigger_and_wait(
                 actual_synced_uc,
                 timeout_s=self.store.sync_timeout_s,
+                full_refresh=sync_source.full_refresh,
                 cancel_check=self._is_cancelled,
                 on_state_change=_on_sync_state,
             )

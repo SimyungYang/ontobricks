@@ -36,14 +36,13 @@ def test_bulk_loading_copy_recommends_managed_sync() -> None:
     assert "(default)" not in pane
 
 
-def test_schedule_is_snapshot_only() -> None:
+def test_schedule_offers_snapshot_and_incremental() -> None:
     block = _schedule_select_html()
-    assert 'value="snapshot"' in block
-    assert 'value="triggered"' not in block
+    assert 'value="snapshot" selected' in block
+    assert 'value="triggered"' in block
     assert 'value="continuous"' not in block
     html = SETTINGS_TEMPLATE.read_text(encoding="utf-8")
     assert "Change Data Feed" in html
-    assert "R2RML view" in html
 
 
 def test_apply_from_config_proposes_managed_sync_when_unset() -> None:
@@ -56,5 +55,10 @@ def test_apply_from_config_proposes_managed_sync_when_unset() -> None:
         "(o.sync_mode === 'managed_synced') ? 'managed_synced' : 'app_managed'"
         not in js
     )
-    assert "if (stEl) stEl.value = 'snapshot';" in js
-    assert "o.sync_table_mode = 'snapshot';" in js
+    assert (
+        "if (stEl) stEl.value = (o.sync_table_mode === 'triggered') "
+        "? 'triggered' : 'snapshot';"
+    ) in js
+    assert (
+        "o.sync_table_mode = (stEl.value === 'triggered') ? 'triggered' : 'snapshot';"
+    ) in js

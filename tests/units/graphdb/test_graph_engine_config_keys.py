@@ -249,14 +249,16 @@ class TestNormalizeSyncTableMode:
         assert normalize_sync_table_mode("snapshot") == "snapshot"
         assert normalize_sync_table_mode(" SNAPSHOT ") == "snapshot"
 
-    def test_legacy_triggered_and_continuous_coerce(self):
-        assert normalize_sync_table_mode("triggered") == "snapshot"
-        assert normalize_sync_table_mode("continuous") == "snapshot"
+    def test_triggered_is_kept(self):
+        assert normalize_sync_table_mode(" Triggered ") == "triggered"
         cfg = {"sync_table_mode": "triggered"}
         ok, msg = validate_engine_config_keys(cfg)
         assert ok
         assert msg == ""
-        assert cfg["sync_table_mode"] == "snapshot"
+        assert cfg["sync_table_mode"] == "triggered"
+
+    def test_continuous_is_coerced_to_triggered(self):
+        assert normalize_sync_table_mode("continuous") == "triggered"
 
     def test_unknown_rejected(self):
         with pytest.raises(ValueError, match="snapshot"):
