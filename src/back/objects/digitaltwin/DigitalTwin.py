@@ -309,6 +309,7 @@ class DigitalTwin:
         delta_cfg: dict,
         *,
         build_kind: str = "session",
+        sync_refresh: str = "auto",
     ) -> None:
         return TwinBackgroundTasks.run_build_task(
             tm,
@@ -327,6 +328,7 @@ class DigitalTwin:
             ontology_config,
             delta_cfg,
             build_kind=build_kind,
+            sync_refresh=sync_refresh,
         )
 
     @staticmethod

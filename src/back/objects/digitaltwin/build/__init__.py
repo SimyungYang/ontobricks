@@ -3,9 +3,11 @@
 from back.objects.digitaltwin.build.TwinGraphBuild import TwinGraphBuild
 from back.objects.digitaltwin.build.TwinInferredMaterialize import TwinInferredMaterialize
 from back.objects.digitaltwin.build.TwinLakehouseBuild import TwinLakehouseBuild
+from back.objects.digitaltwin.build.TwinSyncRefreshPlan import TwinSyncRefreshPlan
 
 __all__ = [
     "TwinGraphBuild",
     "TwinInferredMaterialize",
     "TwinLakehouseBuild",
+    "TwinSyncRefreshPlan",
 ]

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, List
+import json
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,17 +19,46 @@ SYNCED = "cat.graph.dom_v1_sync"
 
 
 class _Client:
-    """Records every SQL statement sent to the warehouse."""
+    """Records every SQL statement; answers queries from ``{prefix: rows}``."""
 
-    def __init__(self, fail_on: str = "") -> None:
+    def __init__(self, fail_on: str = "", answers: Dict[str, Any] = None) -> None:
         self.sql: List[str] = []
         self._fail_on = fail_on
+        self._answers = answers or {}
 
     def execute_statement(self, sql: str) -> Any:
         self.sql.append(sql)
         if self._fail_on and sql.startswith(self._fail_on):
             raise RuntimeError(f"{self._fail_on} failed")
         return []
+
+    def execute_query(self, sql: str) -> Any:
+        self.sql.append(sql)
+        for prefix, rows in self._answers.items():
+            if sql.startswith(prefix):
+                if isinstance(rows, Exception):
+                    raise rows
+                return rows
+        raise RuntimeError(f"unexpected query {sql}")
+
+
+def _merged(inserted: int, deleted: int, rows: int, metrics_as: Any = dict) -> Dict:
+    """Warehouse answers after a MERGE that inserted/deleted rows."""
+    metrics = {
+        "numTargetRowsInserted": str(inserted),
+        "numTargetRowsDeleted": str(deleted),
+    }
+    if metrics_as is str:
+        metrics = json.dumps(metrics)
+    elif metrics_as is list:
+        metrics = list(metrics.items())
+    return {
+        "DESCRIBE HISTORY": [
+            {"operation": "OPTIMIZE", "operationMetrics": {}},
+            {"operation": "MERGE", "operationMetrics": metrics},
+        ],
+        "SELECT COUNT(*)": [{"n": rows}],
+    }
 
 
 def _registration(source: str = "", policy: Any = None, name: str = SYNCED) -> Any:
@@ -71,7 +101,7 @@ class TestIncremental:
     def test_prepare_creates_the_table_then_merges_the_view(self):
         client = _Client()
         assert LakeflowSyncSource(client, VIEW, "triggered").prepare() == CDF
-        create, merge = client.sql
+        create, merge = client.sql[:2]
         assert create.startswith(f"CREATE TABLE IF NOT EXISTS {CDF_SQL} ")
         assert "'delta.enableChangeDataFeed' = 'true'" in create
         assert merge.startswith(f"MERGE INTO {CDF_SQL} AS t USING (SELECT DISTINCT ")
@@ -183,3 +213,129 @@ class TestTriggerAndWait:
         monkeypatch.setattr(mgr, "wait_for_completion", lambda *a, **k: "ONLINE")
         assert mgr.trigger_and_wait(SYNCED, full_refresh=False) == "ONLINE"
         assert seen["full_refresh"] is False
+
+
+def _incremental(
+    refresh: str, inserted: int, deleted: int, rows: int
+) -> LakeflowSyncSource:
+    src = LakeflowSyncSource(
+        _Client(answers=_merged(inserted, deleted, rows)),
+        VIEW,
+        "triggered",
+        refresh=refresh,
+    )
+    src.prepare()
+    return src
+
+
+@pytest.mark.unit
+class TestRefreshChoice:
+    def test_auto_stays_incremental_below_half_of_the_rows(self):
+        src = _incremental("auto", inserted=100, deleted=100, rows=1000)
+        assert src.changes.ratio == pytest.approx(0.2)
+        assert src.full_refresh is False
+
+    def test_auto_goes_full_when_half_of_the_rows_changed(self):
+        assert _incremental("auto", inserted=300, deleted=300, rows=1000).full_refresh
+
+    def test_explicit_incremental_is_kept_for_a_large_change(self):
+        assert not _incremental("incremental", 900, 900, 1000).full_refresh
+
+    def test_explicit_full_is_kept_for_a_small_change(self):
+        assert _incremental("full", inserted=1, deleted=0, rows=1000).full_refresh
+
+    def test_a_new_change_feed_table_always_loads_fully(self):
+        assert _incremental(
+            "incremental", inserted=1000, deleted=0, rows=1000
+        ).full_refresh
+
+    def test_snapshot_schedule_ignores_the_choice(self):
+        src = LakeflowSyncSource(_Client(), VIEW, "snapshot", refresh="incremental")
+        assert src.full_refresh
+
+    def test_unknown_counts_keep_auto_incremental(self):
+        client = _Client(answers={"DESCRIBE HISTORY": RuntimeError("no history")})
+        src = LakeflowSyncSource(client, VIEW, "triggered")
+        assert src.prepare() == CDF
+        assert (src.changes, src.full_refresh) == (None, False)
+
+    @pytest.mark.parametrize("metrics_as", [dict, str, list])
+    def test_merge_metrics_are_read_in_every_shape(self, metrics_as):
+        client = _Client(answers=_merged(12, 3, 2000, metrics_as=metrics_as))
+        src = LakeflowSyncSource(client, VIEW, "triggered")
+        src.prepare()
+        assert (src.changes.inserted, src.changes.deleted, src.changes.rows) == (
+            12,
+            3,
+            2000,
+        )
+
+    def test_label_shows_the_kind_and_the_counts(self):
+        src = _incremental("auto", inserted=12345, deleted=3210, rows=1_000_000)
+        assert src.refresh_label == "auto: incremental, +12,345 / -3,210 rows (1.56%)"
+
+    def test_invalid_choice_is_rejected(self):
+        with pytest.raises(ValidationError, match="sync_refresh"):
+            LakeflowSyncSource(_Client(), VIEW, "triggered", refresh="sometimes")
+
+    def test_missing_choice_means_auto(self):
+        assert LakeflowSyncSource.normalize_refresh(None) == "auto"
+
+
+@pytest.mark.unit
+class TestFingerprint:
+    def test_same_inputs_give_the_same_fingerprint(self):
+        a = LakeflowSyncSource.fingerprint_of("<r2rml>", "http://b/")
+        assert a == LakeflowSyncSource.fingerprint_of("<r2rml>", "http://b/")
+        assert a != LakeflowSyncSource.fingerprint_of("<r2rml>", "http://c/")
+
+    def test_prepare_stores_the_fingerprint_on_the_change_feed_table(self):
+        client = _Client(answers=_merged(1, 1, 10))
+        LakeflowSyncSource(client, VIEW, "triggered", fingerprint="abc").prepare()
+        assert client.sql[-1] == (
+            f"ALTER TABLE {CDF_SQL} SET TBLPROPERTIES "
+            "('ontobricks.mapping_fingerprint' = 'abc')"
+        )
+
+    def test_no_fingerprint_writes_no_property(self):
+        client = _Client(answers=_merged(1, 1, 10))
+        LakeflowSyncSource(client, VIEW, "triggered").prepare()
+        assert not any(s.startswith("ALTER TABLE") for s in client.sql)
+
+
+def _summary(stored: str = "", current: str = "", **answers: Any) -> Dict:
+    props = [{"key": "delta.enableChangeDataFeed", "value": "true"}]
+    if stored:
+        props.append({"key": "ontobricks.mapping_fingerprint", "value": stored})
+    client = _Client(
+        answers={"SHOW TBLPROPERTIES": props, **_merged(5, 5, 100), **answers}
+    )
+    return LakeflowSyncSource(
+        client, VIEW, "triggered", fingerprint=current
+    ).last_build_summary()
+
+
+@pytest.mark.unit
+class TestLastBuildSummary:
+    def test_missing_table_is_a_first_load(self):
+        summary = _summary(
+            **{"SHOW TBLPROPERTIES": RuntimeError("TABLE_OR_VIEW_NOT_FOUND")}
+        )
+        assert summary == {"first_load": True, "mapping_changed": None, "last": None}
+
+    def test_unchanged_mapping_and_last_counts(self):
+        summary = _summary(stored="abc", current="abc")
+        assert summary["mapping_changed"] is False
+        assert summary["last"] == {
+            "inserted": 5,
+            "deleted": 5,
+            "rows": 100,
+            "ratio": 0.1,
+        }
+
+    def test_changed_mapping(self):
+        assert _summary(stored="abc", current="xyz")["mapping_changed"] is True
+
+    @pytest.mark.parametrize("stored, current", [("", "xyz"), ("abc", "")])
+    def test_unknown_fingerprint_is_none(self, stored, current):
+        assert _summary(stored=stored, current=current)["mapping_changed"] is None

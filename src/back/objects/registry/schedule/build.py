@@ -104,6 +104,17 @@ def _view_sql_for_graph_store(sql_text: str, store) -> str:
     return sql_text
 
 
+def _mapping_fingerprint(domain: Any) -> str:
+    """Same fingerprint as an interactive build, so the build dialog can compare."""
+    if domain is None:
+        return ""
+    from back.core.graphdb.lakebase import LakeflowSyncSource
+    from shared.config.constants import DEFAULT_BASE_URI
+
+    base_uri = (domain.ontology or {}).get("base_uri", DEFAULT_BASE_URI)
+    return LakeflowSyncSource.fingerprint_of(domain.get_r2rml() or "", base_uri)
+
+
 def _apply_synced_pipeline(
     store,
     src,
@@ -150,7 +161,12 @@ def _apply_synced_pipeline(
     )
     from back.core.graphdb.lakebase import LakeflowSyncSource
 
-    sync_source = LakeflowSyncSource(src, view_table, store.sync_table_mode)
+    sync_source = LakeflowSyncSource(
+        src,
+        view_table,
+        store.sync_table_mode,
+        fingerprint=_mapping_fingerprint(domain),
+    )
     synced_uc = getattr(sync_source.register(mgr, synced_uc), "name", None) or synced_uc
     store.ensure_synced_companion(graph_name)
     state = mgr.trigger_and_wait(

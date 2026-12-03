@@ -62,3 +62,66 @@ Modified files:
 
 Test result:
 uv run --frozen pytest -q -m "not scenario" — 10645 passed, 338 skipped, 8 deselected.
+
+## feat(lakebase): choose the Lakebase refresh per build (Auto / Incremental / Full)
+
+Context:
+Measurements on Lakebase Autoscaling (10M triples, 4-16 CU) contradicted the
+documented triggered throughput: an incremental refresh took 42 s at 0.1%
+change, 46 s at 1%, 51 s at 5% and 63 s at 20%, while a full refresh took
+about 145 s whatever changed. A full refresh of the triggered table (157 s)
+matched a snapshot, so one triggered table can serve both kinds and the
+choice can move to each build. Incremental sources stayed exactly in sync
+(row count and checksums matched the source after an incremental refresh),
+and a table-property change on the source did not break the change feed.
+
+Changes:
+1. src/back/core/graphdb/lakebase/LakeflowSyncSource.py — `refresh` choice
+   (`auto` default, `incremental`, `full`) and `fingerprint`. After the MERGE
+   it reads the inserted/deleted counts from the Delta history and the row
+   count; `full_refresh` follows the choice, auto goes full at 50% changed
+   rows, and a new change-feed table always loads fully. Stores the mapping
+   fingerprint as the `ontobricks.mapping_fingerprint` table property.
+   `last_build_summary()` reports first load, mapping change and the last
+   MERGE counts. `refresh_label` feeds the build progress text.
+2. src/back/objects/digitaltwin/build/TwinSyncRefreshPlan.py (new) — build
+   dialog payload; applicable only for Lakebase managed sync with the
+   incremental schedule.
+3. src/api/routers/internal/dtwin.py — `GET /dtwin/sync/refresh-plan`;
+   `POST /dtwin/sync/start` accepts `sync_refresh`.
+4. src/back/objects/digitaltwin/DigitalTwin.py, TwinBackgroundTasks.py,
+   build/_build_pipeline.py — pass `sync_refresh` to the pipeline; the
+   progress text names the refresh kind and the counts. The step-3 debug
+   log moved into `LakeflowSyncSource.register`.
+5. src/back/objects/registry/schedule/build.py — scheduled builds record the
+   same fingerprint and run with auto.
+6. src/front/static/query/js/query-sync.js — Build asks for the refresh
+   (Auto recommended) with the hints; skipped when not applicable.
+7. src/front/templates/settings.html, i18n-ko.js — settings help no longer
+   claims a 5% break-even; Korean strings for the dialog.
+8. docs/backend.md — per-build refresh and the measurements.
+9. Tests: test_lakeflow_sync_source.py, test_twin_sync_refresh_plan.py (new),
+   test_v090_twin_background_tasks.py, test_settings_lakebase_sync_defaults.py.
+
+Known limitation: switching an existing graph from Snapshot to Incremental
+recreates its synced table; the Postgres API delete leaves the old Postgres
+table behind, so the new registration takes a ghost fallback name
+(`..._sync_b`).
+
+Modified files:
+- src/back/core/graphdb/lakebase/LakeflowSyncSource.py
+- src/back/objects/digitaltwin/build/TwinSyncRefreshPlan.py (new)
+- src/back/objects/digitaltwin/build/__init__.py, src/back/objects/digitaltwin/__init__.py
+- src/back/objects/digitaltwin/DigitalTwin.py
+- src/back/objects/digitaltwin/TwinBackgroundTasks.py
+- src/back/objects/digitaltwin/build/_build_pipeline.py
+- src/back/objects/registry/schedule/build.py
+- src/api/routers/internal/dtwin.py
+- src/front/static/query/js/query-sync.js
+- src/front/templates/settings.html
+- src/front/static/global/js/i18n-ko.js
+- docs/backend.md
+- tests (see 9)
+
+Test result:
+uv run --frozen pytest -q -m "not scenario" — 10668 passed, 5 failed (test fixture without the new pipeline attributes; fixed, file re-run 115 passed).

@@ -1532,11 +1532,24 @@ The Lakeflow schedule is a choice (`sync_table_mode`, `LakeflowSyncSource`):
 - **Snapshot** (default) syncs straight from the R2RML view; every build
   recopies all triples.
 - **Incremental** (`triggered`) MERGEs the view into `<view>_cdf`, a Delta
-  table with Change Data Feed keyed on the synced-table primary key, and
-  refreshes the pipeline without `full_refresh`, so Lakebase receives only
-  the inserted and deleted rows. A triggered sync writes rows roughly ten
-  times slower than a snapshot, so it wins only when a build changes a small
-  share of the graph (about 5% or less).
+  table with Change Data Feed keyed on the synced-table primary key. Each
+  build then refreshes the pipeline one of three ways, chosen in the build
+  dialog (`POST /dtwin/sync/start` body `sync_refresh`; scheduled and API
+  builds use `auto`):
+  - `incremental` — no `full_refresh`: Lakebase receives only the inserted
+    and deleted rows.
+  - `full` — `full_refresh`: every row is recopied.
+  - `auto` (default) — full when the MERGE changed at least half of the
+    rows, incremental otherwise. A new `<view>_cdf` always loads fully.
+- Measured on Lakebase Autoscaling (10M triples, 4–16 CU, 2026-12-03): an
+  incremental refresh took 42 s at 0.1% change, 46 s at 1%, 51 s at 5% and
+  63 s at 20%; a full refresh about 145 s whatever changed. A full refresh
+  of the triggered table (157 s) is as fast as a snapshot, so one table
+  serves both kinds.
+- The build dialog (`GET /dtwin/sync/refresh-plan`) shows whether the
+  mapping changed since the last build — the build stores a fingerprint of
+  the R2RML and base URI as the `ontobricks.mapping_fingerprint` property
+  of `<view>_cdf` — and the inserted/deleted counts of the last MERGE.
 - A synced table cannot change source or schedule in place: when the
   registration does not match the selected mode, the build deletes and
   recreates it. Going back to Snapshot also drops `<view>_cdf`.

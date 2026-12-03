@@ -449,8 +449,7 @@
                                                 <option value="triggered">Incremental — sync only the triples that changed</option>
                                             </select>
                                             <div class="form-text small mt-1 mb-0 text-muted">
-                                                Incremental keeps a Change Data Feed copy of the triples in Unity Catalog and sends Lakebase only the added and removed rows.
-                                                It pays off when a build changes a small share of the graph (under about 5%); for larger changes Snapshot is faster.
+                                                Incremental keeps a Change Data Feed copy of the triples in Unity Catalog. Each build then offers to send Lakebase only the added and removed rows or to recopy everything; Auto picks from the change count.
                                                 Switching recreates the synced table on the next build.
                                             </div>
                                         </div>

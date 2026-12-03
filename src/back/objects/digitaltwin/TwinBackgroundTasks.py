@@ -74,6 +74,7 @@ class TwinBackgroundTasks:
         delta_cfg: dict,
         *,
         build_kind: str = "session",
+        sync_refresh: str = "auto",
     ) -> None:
         """Execute Knowledge Graph build/sync in a worker thread.
 
@@ -81,6 +82,9 @@ class TwinBackgroundTasks:
           * ``"session"`` — UI/internal build (diagnostics, progress callbacks,
             session cache, volume archive, phase timings).
           * ``"api"`` — external REST build (matches legacy ``digitaltwin.dt_build``).
+
+        ``sync_refresh`` (``auto`` / ``incremental`` / ``full``) picks the
+        Lakeflow refresh of an incremental managed sync; see ``LakeflowSyncSource``.
 
         Implementation lives in :class:`_BuildPipeline`.
         """
@@ -103,6 +107,7 @@ class TwinBackgroundTasks:
             ontology_config,
             delta_cfg,
             build_kind=build_kind,
+            sync_refresh=sync_refresh,
         ).run()
 
     @staticmethod

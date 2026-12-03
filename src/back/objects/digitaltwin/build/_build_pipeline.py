@@ -226,6 +226,7 @@ class _BuildPipeline:
         delta_cfg: dict,
         *,
         build_kind: str = "session",
+        sync_refresh: str = "auto",
     ) -> None:
         self.tm = tm
         self.task_id = task_id
@@ -243,6 +244,7 @@ class _BuildPipeline:
         self.ontology_config = ontology_config
         self.delta_cfg = delta_cfg
         self.build_kind = build_kind
+        self.sync_refresh = sync_refresh
 
         self.is_api = build_kind == "api"
         self.start_time = time.time()
@@ -1090,18 +1092,14 @@ class _BuildPipeline:
             t_step = time.time()
             if not self._ensure_lakeflow_source_view():
                 return False
-            logger.debug(
-                "[DT-BUILD %s] step 3/7: registering synced table %s "
-                "(source=%s sync_mode=%s)",
-                self.task_id,
-                synced_uc,
-                self.view_table,
-                self.store.sync_table_mode,
-            )
             from back.core.graphdb.lakebase import LakeflowSyncSource
 
             sync_source = LakeflowSyncSource(
-                self.source_client, self.view_table, self.store.sync_table_mode
+                self.source_client,
+                self.view_table,
+                self.store.sync_table_mode,
+                refresh=self.sync_refresh,
+                fingerprint=LakeflowSyncSource.fingerprint_of(self.r2rml_content, self.base_uri),
             )
             _synced_obj = sync_source.register(mgr, synced_uc)
             # ensure() may have used a fallback name (ghost control-plane state);
@@ -1216,7 +1214,7 @@ class _BuildPipeline:
                 self.tm.update_progress(
                     self.task_id,
                     58,
-                    f"Lakebase sync — {label}",
+                    f"Lakebase sync ({sync_source.refresh_label}) — {label}",
                 )
 
         t_sync = time.time()

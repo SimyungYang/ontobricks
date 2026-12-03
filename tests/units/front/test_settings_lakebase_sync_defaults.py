@@ -62,3 +62,13 @@ def test_apply_from_config_proposes_managed_sync_when_unset() -> None:
     assert (
         "o.sync_table_mode = (stEl.value === 'triggered') ? 'triggered' : 'snapshot';"
     ) in js
+
+
+def test_build_asks_how_an_incremental_sync_refreshes() -> None:
+    js = (SETTINGS_JS.parents[2] / "query" / "js" / "query-sync.js").read_text(
+        encoding="utf-8"
+    )
+    assert "fetch('/dtwin/sync/refresh-plan'" in js
+    assert "body: JSON.stringify({ sync_refresh: syncRefresh })" in js
+    for choice in ("'auto'", "'incremental'", "'full'"):
+        assert f"option({choice}," in js

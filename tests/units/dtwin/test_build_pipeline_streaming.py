@@ -39,6 +39,9 @@ def _bare_pipeline(**overrides):
     pipe._lakebase_engine_config = {}
     pipe._is_lakebase_synced = False
     pipe.triple_count = 0
+    pipe.sync_refresh = "auto"
+    pipe.r2rml_content = "<r2rml>"
+    pipe.base_uri = "http://example.org/"
     for k, v in overrides.items():
         setattr(pipe, k, v)
     return pipe
