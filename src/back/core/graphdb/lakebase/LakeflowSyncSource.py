@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -46,6 +47,8 @@ MAX_INCREMENTAL_CHANGE_RATIO = 0.5
 _CDF_SUFFIX = "_cdf"
 _COLUMNS = ("subject", "predicate", "object", "object_hash")
 _FINGERPRINT_PROPERTY = "ontobricks.mapping_fingerprint"
+_DELETE_WAIT_S = 120
+_DELETE_POLL_S = 2
 
 
 def _quoted(fqn: str) -> str:
@@ -219,7 +222,23 @@ class LakeflowSyncSource:
             self.mode,
         )
         mgr.delete(name, purge_data=True)
+        self._wait_until_deleted(mgr, name)
         return self._ensure(mgr, synced_uc, source)
+
+    @staticmethod
+    def _wait_until_deleted(mgr: Any, name: str) -> None:
+        """Wait for a deleted registration to disappear before creating it again.
+
+        ``ensure`` would otherwise find the registration that is still being
+        deleted and reuse it. The delete also drops the Postgres table, so the
+        new registration keeps the same name.
+        """
+        deadline = time.monotonic() + _DELETE_WAIT_S
+        while mgr.get(name) is not None:
+            if time.monotonic() >= deadline:
+                logger.warning("Synced table %s still visible after delete", name)
+                return
+            time.sleep(_DELETE_POLL_S)
 
     def last_build_summary(self) -> Dict[str, Any]:
         """What the previous build left in ``<view>_cdf``, for the build dialog.

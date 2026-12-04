@@ -1092,6 +1092,15 @@ class _BuildPipeline:
             t_step = time.time()
             if not self._ensure_lakeflow_source_view():
                 return False
+            # Free the ``_sync`` name first: a table left by an app-managed
+            # build would push the registration onto a ghost fallback name.
+            if self.store.drop_app_owned_sync_artifacts_if_present(self.graph_name):
+                logger.info(
+                    "[DT-BUILD %s] removed app-owned _sync artifacts for %s "
+                    "before Lakeflow sync",
+                    self.task_id,
+                    self.graph_name,
+                )
             from back.core.graphdb.lakebase import LakeflowSyncSource
 
             sync_source = LakeflowSyncSource(
@@ -1179,13 +1188,6 @@ class _BuildPipeline:
         _adv()  # → "Syncing data from Delta (Lakeflow)"
 
         # Step 5 — trigger Lakeflow snapshot and wait for ONLINE.
-        if self.store.drop_app_owned_sync_artifacts_if_present(self.graph_name):
-            logger.info(
-                "[DT-BUILD %s] removed app-owned _sync artifacts for %s "
-                "before Lakeflow sync",
-                self.task_id,
-                self.graph_name,
-            )
         logger.debug(
             "[DT-BUILD %s] step 5/7: triggering Lakeflow sync for %s "
             "(timeout=%ss)",

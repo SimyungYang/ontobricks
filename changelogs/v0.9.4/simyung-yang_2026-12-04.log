@@ -1,0 +1,38 @@
+## fix(lakebase): keep the `_sync` name when switching to managed or incremental sync
+
+Context:
+The first fevm build after switching a domain from app-managed to managed
+sync (incremental schedule) failed at the adjacency rebuild with
+`relation "lgelectronics_v1_sync" does not exist`. The `_sync` table left by
+the app-managed build still existed when the synced table was registered, so
+the registration went to the ghost fallback name `..._sync_b`; the leftover
+table was dropped only afterwards, in step 5. The union view follows a
+fallback name, but the adjacency rebuild and the asserted-triple reads use
+the fixed `_sync` name.
+
+A live test also showed that deleting a synced table through the Postgres
+API drops its Postgres table: recreating the same name right away works. The
+2026-12-03 note that a Snapshot -> Incremental switch ends on a fallback name
+was wrong; the only risk is re-creating while the delete is still visible.
+
+Changes:
+1. src/back/objects/digitaltwin/build/_build_pipeline.py — drop app-owned
+   `_sync` artifacts before registering the synced table (step 3) instead of
+   before the sync (step 5), so the registration keeps the `_sync` name.
+2. src/back/objects/registry/schedule/build.py — scheduled builds drop them
+   before registering too (they never did).
+3. src/back/core/graphdb/lakebase/LakeflowSyncSource.py — after deleting a
+   registration made for the other mode, wait (up to 120 s) until it is gone
+   before creating it again, so `ensure` does not reuse the one being deleted.
+4. Tests: drop-before-ensure ordering (fails on the old order), wait-for-delete
+   and its timeout.
+
+Modified files:
+- src/back/objects/digitaltwin/build/_build_pipeline.py
+- src/back/objects/registry/schedule/build.py
+- src/back/core/graphdb/lakebase/LakeflowSyncSource.py
+- tests/units/dtwin/test_build_pipeline_streaming.py
+- tests/units/core/test_lakeflow_sync_source.py
+
+Test result:
+uv run --frozen pytest -q -m "not scenario" — 10676 passed, 338 skipped, 8 deselected.

@@ -161,6 +161,8 @@ def _apply_synced_pipeline(
     )
     from back.core.graphdb.lakebase import LakeflowSyncSource
 
+    # Free the ``_sync`` name before registering (same as an interactive build).
+    store.drop_app_owned_sync_artifacts_if_present(graph_name)
     sync_source = LakeflowSyncSource(
         src,
         view_table,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import importlib
 import json
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
@@ -73,6 +74,7 @@ def _registration(source: str = "", policy: Any = None, name: str = SYNCED) -> A
 def _manager(*registrations: Any) -> MagicMock:
     mgr = MagicMock()
     mgr.ensure.side_effect = list(registrations)
+    mgr.get.return_value = None
     return mgr
 
 
@@ -339,3 +341,35 @@ class TestLastBuildSummary:
     @pytest.mark.parametrize("stored, current", [("", "xyz"), ("abc", "")])
     def test_unknown_fingerprint_is_none(self, stored, current):
         assert _summary(stored=stored, current=current)["mapping_changed"] is None
+
+
+def _fake_time(monkeypatch, *, monotonic=None) -> List[float]:
+    """Swap the module's ``time`` for a fake; returns the recorded sleeps."""
+    module = importlib.import_module("back.core.graphdb.lakebase.LakeflowSyncSource")
+    sleeps: List[float] = []
+    clock = monotonic or (lambda: 0.0)
+    monkeypatch.setattr(
+        module, "time", SimpleNamespace(sleep=sleeps.append, monotonic=clock)
+    )
+    return sleeps
+
+
+@pytest.mark.unit
+class TestRecreateWaitsForTheDelete:
+    def test_recreate_waits_until_the_old_registration_is_gone(self, monkeypatch):
+        sleeps = _fake_time(monkeypatch)
+        old = _registration(VIEW, "SNAPSHOT")
+        mgr = _manager(old, _registration(CDF, "TRIGGERED"))
+        mgr.get.side_effect = [old, old, None]
+        LakeflowSyncSource(_Client(), VIEW, "triggered").register(mgr, SYNCED)
+        assert len(sleeps) == 2
+        assert mgr.ensure.call_count == 2
+
+    def test_a_delete_that_never_finishes_stops_waiting(self, monkeypatch):
+        clock = iter(range(0, 10_000, 30))
+        _fake_time(monkeypatch, monotonic=lambda: next(clock))
+        old = _registration(VIEW, "SNAPSHOT")
+        mgr = _manager(old, _registration(CDF, "TRIGGERED"))
+        mgr.get.return_value = old
+        LakeflowSyncSource(_Client(), VIEW, "triggered").register(mgr, SYNCED)
+        assert mgr.ensure.call_count == 2
