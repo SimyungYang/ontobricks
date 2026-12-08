@@ -42,6 +42,13 @@ def _bare_pipeline(**overrides):
     pipe.sync_refresh = "auto"
     pipe.r2rml_content = "<r2rml>"
     pipe.base_uri = "http://example.org/"
+    pipe.known_triple_count = None
+    pipe.data_table = ""
+    pipe.data_table_mode = ""
+    pipe.build_mode = "full"
+    pipe.sync_changes = None
+    pipe._view_sql_created = ""
+    pipe._signature = None
     for k, v in overrides.items():
         setattr(pipe, k, v)
     return pipe

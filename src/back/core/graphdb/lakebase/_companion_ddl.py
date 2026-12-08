@@ -164,12 +164,17 @@ def ensure_pgcrypto(cur: Any) -> None:
         )
 
 
+def object_hash_sql() -> str:
+    """Spark SQL for the ``object_hash`` column (the Lakeflow synced-table PK)."""
+    return f"sha2({sql_cast('object', 'STRING')}, 256)"
+
+
 def wrap_triple_view_sql_for_lakeflow(spark_sql: str) -> str:
     """Wrap translated Spark SQL so the view exposes ``object_hash`` for Lakeflow."""
     inner = spark_sql.strip().rstrip(";")
     return (
         "SELECT subject, predicate, object, "
-        f"sha2({sql_cast('object', 'STRING')}, 256) AS object_hash "
+        f"{object_hash_sql()} AS object_hash "
         f"FROM ({inner}) AS _ob_triples"
     )
 

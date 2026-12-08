@@ -373,3 +373,152 @@ class TestRecreateWaitsForTheDelete:
         mgr.get.return_value = old
         LakeflowSyncSource(_Client(), VIEW, "triggered").register(mgr, SYNCED)
         assert mgr.ensure.call_count == 2
+
+
+DATA = "cat.graph.triplestore_dom_v1_data"
+
+
+def _history(*commits: Any) -> Dict:
+    """Answers whose DESCRIBE HISTORY returns *commits* (newest first)."""
+    return {"DESCRIBE HISTORY": list(commits), "SELECT COUNT(*)": [{"n": 100}]}
+
+
+def _merge(version: int, inserted: int = 0, deleted: int = 0) -> Dict:
+    return {
+        "version": version,
+        "operation": "MERGE",
+        "operationMetrics": {
+            "numTargetRowsInserted": str(inserted),
+            "numTargetRowsDeleted": str(deleted),
+        },
+    }
+
+
+def _synced(
+    state: str = "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE", version: Any = 7
+) -> Any:
+    last_sync = SimpleNamespace(
+        delta_table_sync_info=SimpleNamespace(delta_commit_version=version)
+    )
+    return SimpleNamespace(
+        data_synchronization_status=SimpleNamespace(
+            detailed_state=state, last_sync=last_sync
+        )
+    )
+
+
+def _prepared(*commits: Any, refresh: str = "auto") -> LakeflowSyncSource:
+    client = _Client(answers=_history(*commits))
+    src = LakeflowSyncSource(client, VIEW, "triggered", refresh=refresh)
+    src.prepare()
+    return src
+
+
+@pytest.mark.unit
+class TestMergeFromDataTable:
+    def test_merge_reads_the_materialized_copy_and_hashes_like_the_view(self):
+        merge = LakeflowSyncSource(
+            _Client(), VIEW, "triggered", data_fqn=DATA
+        ).merge_sql()
+        assert "FROM `cat`.`graph`.`triplestore_dom_v1_data`) AS s" in merge
+        assert (
+            "CAST(sha2(TRY_CAST(object AS STRING), 256) AS STRING) AS object_hash"
+            in merge
+        )
+
+    def test_without_a_data_table_the_view_is_merged(self):
+        merge = LakeflowSyncSource(_Client(), VIEW, "triggered").merge_sql()
+        assert "FROM `cat`.`graph`.`triplestore_dom_v1`) AS s" in merge
+        assert "sha2(" not in merge
+
+    def test_the_view_and_the_merge_share_one_hash_expression(self):
+        from back.core.graphdb.lakebase._companion_ddl import (
+            object_hash_sql,
+            wrap_triple_view_sql_for_lakeflow,
+        )
+
+        view = wrap_triple_view_sql_for_lakeflow("SELECT 1")
+        assert f"{object_hash_sql()} AS object_hash" in view
+
+
+@pytest.mark.unit
+class TestLastDataVersion:
+    def test_skips_property_changes_and_empty_merges(self):
+        src = _prepared(
+            {"version": 9, "operation": "SET TBLPROPERTIES"},
+            _merge(8),
+            {"version": 7, "operation": "OPTIMIZE"},
+            _merge(6, inserted=3),
+        )
+        assert src.data_version == 6
+
+    def test_create_table_counts_as_the_data_baseline(self):
+        src = _prepared(_merge(1), {"version": 0, "operation": "CREATE TABLE"})
+        assert src.data_version == 0
+
+    def test_a_window_without_row_changes_is_bounded_by_its_oldest_commit(self):
+        src = _prepared(_merge(3), {"version": 2, "operation": "OPTIMIZE"})
+        assert src.data_version == 2
+
+    def test_an_unreadable_version_is_unknown(self):
+        assert _prepared({"operation": "OPTIMIZE"}).data_version is None
+
+    def test_the_history_window_holds_a_hundred_commits(self):
+        client = _Client(answers=_history(_merge(3)))
+        LakeflowSyncSource(client, VIEW, "triggered").prepare()
+        assert any(q.endswith("LIMIT 100") for q in client.sql if "HISTORY" in q)
+
+
+@pytest.mark.unit
+class TestSyncNotNeeded:
+    def _mgr(self, synced: Any) -> MagicMock:
+        mgr = MagicMock()
+        mgr.get.return_value = synced
+        return mgr
+
+    def test_empty_merge_on_an_idle_caught_up_table_skips_the_sync(self):
+        src = _prepared(_merge(8), _merge(6, inserted=3))
+        assert src.sync_not_needed(self._mgr(_synced(version=7)), SYNCED) is True
+
+    def test_a_sync_that_never_reached_the_last_change_is_not_skipped(self):
+        src = _prepared(_merge(8), _merge(6, inserted=3))
+        assert src.sync_not_needed(self._mgr(_synced(version=5)), SYNCED) is False
+
+    def test_changed_rows_are_synced(self):
+        src = _prepared(_merge(8, deleted=1), _merge(6, inserted=3))
+        assert src.sync_not_needed(self._mgr(_synced(version=9)), SYNCED) is False
+
+    @pytest.mark.parametrize(
+        "state",
+        ["SYNCED_TABLE_ONLINE_TRIGGERED_UPDATE", "SYNCED_TABLE_OFFLINE", "FAILED", ""],
+    )
+    def test_a_busy_or_failed_table_is_synced(self, state):
+        src = _prepared(_merge(8), _merge(6, inserted=3))
+        assert (
+            src.sync_not_needed(self._mgr(_synced(state=state, version=9)), SYNCED)
+            is False
+        )
+
+    def test_a_long_run_of_empty_merges_still_skips_a_caught_up_table(self):
+        src = _prepared(*[_merge(v) for v in range(150, 50, -1)])
+        assert src.sync_not_needed(self._mgr(_synced(version=60)), SYNCED) is True
+
+    def test_a_table_synced_before_the_window_is_synced(self):
+        src = _prepared(*[_merge(v) for v in range(150, 50, -1)])
+        assert src.sync_not_needed(self._mgr(_synced(version=40)), SYNCED) is False
+
+    def test_unknown_synced_version_is_synced(self):
+        src = _prepared(_merge(8), _merge(6, inserted=3))
+        assert src.sync_not_needed(self._mgr(_synced(version=None)), SYNCED) is False
+
+    def test_a_full_choice_is_synced(self):
+        src = _prepared(_merge(8), _merge(6, inserted=3), refresh="full")
+        assert src.sync_not_needed(self._mgr(_synced(version=9)), SYNCED) is False
+
+    def test_snapshot_is_always_synced(self):
+        src = LakeflowSyncSource(_Client(), VIEW, "snapshot")
+        src.prepare()
+        assert src.sync_not_needed(self._mgr(_synced(version=9)), SYNCED) is False
+
+    def test_missing_registration_is_not_idle(self):
+        assert LakeflowSyncSource.synced_table_idle(None) is False

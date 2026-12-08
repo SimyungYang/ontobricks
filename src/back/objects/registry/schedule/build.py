@@ -171,6 +171,15 @@ def _apply_synced_pipeline(
     )
     synced_uc = getattr(sync_source.register(mgr, synced_uc), "name", None) or synced_uc
     store.ensure_synced_companion(graph_name)
+    if sync_source.sync_not_needed(mgr, synced_uc):
+        # Nothing to send: keep the companion so the union view stays as it was.
+        logger.info(
+            "Scheduled build [%s]: change feed empty and %s up to date — sync skipped",
+            domain_name,
+            synced_uc,
+        )
+        store.ensure_synced_union_view(graph_name)
+        return
     state = mgr.trigger_and_wait(
         synced_uc,
         timeout_s=store.sync_timeout_s,

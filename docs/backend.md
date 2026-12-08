@@ -1553,6 +1553,31 @@ The Lakeflow schedule is a choice (`sync_table_mode`, `LakeflowSyncSource`):
 - A synced table cannot change source or schedule in place: when the
   registration does not match the selected mode, the build deletes and
   recreates it. Going back to Snapshot also drops `<view>_cdf`.
+- The MERGE reads the build's materialized `<view>_data` copy (computing
+  `object_hash` as the view does), so the mapping SQL runs once per build;
+  the triple count comes from the MERGE result.
+- **Nothing to send:** when the MERGE inserted and deleted nothing and the
+  synced table is idle (`ONLINE_NO_PENDING_UPDATE`) and has already synced
+  the newest `<view>_cdf` version that changed rows, the Lakeflow refresh is
+  skipped (it would still cost ~25 s of pipeline start-up). The companion
+  truncate and the adjacency rebuild are skipped too, since the union view
+  is unchanged; a graph cache marked pending is still rebuilt.
+- **Unchanged build** (`BuildInputSignature`, `UnchangedBuildCheck`): before
+  any SQL runs, a managed-sync build computes a signature of its inputs —
+  the VIEW SQL, the Delta version of every source table its mappings read
+  (`DESCRIBE HISTORY … LIMIT 1`, probed concurrently after one
+  `information_schema.tables` lookup per catalog) and the target (schedule,
+  synced table, graph schema). A successful build stores it with the triple
+  count as `ontobricks.build_signature` / `ontobricks.build_triple_count` on
+  `<view>_data`. The next build with the same signature, an idle synced
+  table, a ready graph cache and a refresh choice other than Full finishes at
+  once ("No changes"). The signature is not trusted — the build runs
+  normally — when a source is a view, metric view or non-Delta table, cannot
+  be resolved to `catalog.schema.table` (two-part names, comma joins,
+  table-valued functions), or the SQL calls a non-deterministic function
+  (`current_date()`, `rand()`, …).
+- The build result reports `build_mode` `full`, `incremental` or
+  `no_change`, and the message names it.
 
 #### Postgres layout per graph version
 

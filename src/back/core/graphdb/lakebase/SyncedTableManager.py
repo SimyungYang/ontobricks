@@ -65,6 +65,17 @@ logger = get_logger(__name__)
 
 DEFAULT_TIMEOUT_S = 600
 _POLL_INTERVAL_S = 5
+# Most refreshes finish within two minutes; poll faster there so the build
+# notices completion within ~2 s instead of up to 5-10 s.
+_FAST_POLL_S = 2
+_FAST_POLL_WINDOW_S = 120
+
+
+def _poll_delay(started: float) -> float:
+    """Seconds to wait before the next status poll of a wait that began at *started*."""
+    if time.time() - started < _FAST_POLL_WINDOW_S:
+        return _FAST_POLL_S
+    return _POLL_INTERVAL_S
 
 
 def _env_int(name: str, default: int) -> int:
@@ -1098,7 +1109,7 @@ class SyncedTableManager:
             if state in _TERMINAL_OK:
                 return state
 
-            self._sleep(_POLL_INTERVAL_S)
+            self._sleep(_poll_delay(deadline - max(1, int(timeout_s))))
 
     def trigger_and_wait(
         self,
@@ -1199,7 +1210,7 @@ class SyncedTableManager:
                 raise InfrastructureError(
                     f"Pipeline update {update_id} for {pipeline_id} ended with {name_st}"
                 )
-            self._sleep(_POLL_INTERVAL_S)
+            self._sleep(_poll_delay(deadline - max(1.0, float(timeout_s))))
         raise InfrastructureError(
             f"Timed out waiting for pipeline update {update_id} (pipeline {pipeline_id})"
         )

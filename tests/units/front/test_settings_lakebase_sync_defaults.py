@@ -72,3 +72,10 @@ def test_build_asks_how_an_incremental_sync_refreshes() -> None:
     assert "body: JSON.stringify({ sync_refresh: syncRefresh })" in js
     for choice in ("'auto'", "'incremental'", "'full'"):
         assert f"option({choice}," in js
+
+
+def test_build_dialog_notes_that_incremental_saves_little_on_a_small_graph() -> None:
+    js = (SETTINGS_JS.parents[2] / "query" / "js" / "query-sync.js").read_text(
+        encoding="utf-8"
+    )
+    assert "Number(last.rows || 0) < plan.small_graph_triples" in js

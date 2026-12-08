@@ -1116,6 +1116,9 @@ function _syncRefreshHintsHtml(plan) {
             + Number(last.inserted || 0).toLocaleString() + ' / -'
             + Number(last.deleted || 0).toLocaleString() + ' (' + pct + ')</span></li>'
         );
+        if (plan.small_graph_triples && Number(last.rows || 0) < plan.small_graph_triples) {
+            items.push('<li class="text-body-secondary">This graph has fewer than one million triples: Incremental saves little time at this size. Snapshot (Settings → Lakebase → Lakeflow schedule) is simpler.</li>');
+        }
     }
     return items.join('');
 }

@@ -17,6 +17,11 @@
 
 A synced table cannot change its source or schedule in place, so a
 registration made for the other mode is deleted and created again.
+
+When the MERGE changed nothing and Lakebase already holds the latest data
+version of ``<view>_cdf``, the Lakeflow refresh is skipped (see
+:meth:`LakeflowSyncSource.sync_not_needed`): a refresh with nothing to apply
+still costs ~25 s of pipeline start-up.
 """
 
 from __future__ import annotations
@@ -29,7 +34,10 @@ from typing import Any, Dict, Optional
 
 from back.core.databricks.uc import quote_uc_fqn
 from back.core.errors import ValidationError
-from back.core.graphdb.lakebase._companion_ddl import LAKEFLOW_SYNC_PRIMARY_KEY
+from back.core.graphdb.lakebase._companion_ddl import (
+    LAKEFLOW_SYNC_PRIMARY_KEY,
+    object_hash_sql,
+)
 from back.core.graphdb.lakebase.LakebaseBase import (
     SYNC_TABLE_TRIGGERED,
     normalize_sync_table_mode,
@@ -43,12 +51,29 @@ REFRESH_INCREMENTAL = "incremental"
 REFRESH_FULL = "full"
 REFRESH_CHOICES = (REFRESH_AUTO, REFRESH_INCREMENTAL, REFRESH_FULL)
 MAX_INCREMENTAL_CHANGE_RATIO = 0.5
+# Below this many triples a refresh is dominated by pipeline start-up, so
+# Incremental saves little over Snapshot (the build dialog says so).
+SMALL_GRAPH_TRIPLES = 1_000_000
 
 _CDF_SUFFIX = "_cdf"
 _COLUMNS = ("subject", "predicate", "object", "object_hash")
 _FINGERPRINT_PROPERTY = "ontobricks.mapping_fingerprint"
 _DELETE_WAIT_S = 120
 _DELETE_POLL_S = 2
+# Commits of ``<view>_cdf`` read per build (MERGE counts, last data version).
+_HISTORY_WINDOW = 100
+# The synced table finished its last update and has nothing queued.
+_IDLE_STATE = "ONLINE_NO_PENDING_UPDATE"
+# Delta operations that leave the rows of ``<view>_cdf`` as they were.
+_NO_DATA_OPERATIONS = frozenset(
+    {
+        "SET TBLPROPERTIES",
+        "UNSET TBLPROPERTIES",
+        "OPTIMIZE",
+        "VACUUM START",
+        "VACUUM END",
+    }
+)
 
 
 def _quoted(fqn: str) -> str:
@@ -96,9 +121,13 @@ class LakeflowSyncSource:
         *,
         refresh: str = REFRESH_AUTO,
         fingerprint: str = "",
+        data_fqn: str = "",
     ) -> None:
         self._client = client
         self.view_fqn = view_fqn.replace("`", "")
+        # The build's materialized ``<view>_data`` copy: MERGEing from it avoids
+        # running the mapping SQL a second time.
+        self.data_fqn = (data_fqn or "").replace("`", "")
         self.mode = normalize_sync_table_mode(sync_table_mode)
         self.refresh = self.normalize_refresh(refresh)
         self.fingerprint = fingerprint
@@ -106,6 +135,8 @@ class LakeflowSyncSource:
         self._view_sql = _quoted(self.view_fqn)
         self._cdf_sql = _quoted(self.cdf_fqn)
         self.changes: Optional[_Changes] = None
+        # Latest ``<view>_cdf`` version that changed rows, read after the MERGE.
+        self.data_version: Optional[int] = None
 
     @staticmethod
     def normalize_refresh(value: Any) -> str:
@@ -166,12 +197,19 @@ class LakeflowSyncSource:
         The key is the synced-table primary key. ``object`` is a function of
         ``object_hash``, so a matched row never needs an UPDATE.
         """
-        selected = ", ".join(f"CAST({c} AS STRING) AS {c}" for c in _COLUMNS)
+        source = self._view_sql
+        columns = {c: c for c in _COLUMNS}
+        if self.data_fqn:
+            # ``<view>_data`` holds the view's rows without ``object_hash``;
+            # the hash is computed exactly as the view computes it.
+            source = _quoted(self.data_fqn)
+            columns["object_hash"] = object_hash_sql()
+        selected = ", ".join(f"CAST({e} AS STRING) AS {c}" for c, e in columns.items())
         on = " AND ".join(f"t.{c} <=> s.{c}" for c in LAKEFLOW_SYNC_PRIMARY_KEY)
         values = ", ".join(f"s.{c}" for c in _COLUMNS)
         return (
             f"MERGE INTO {self._cdf_sql} AS t "
-            f"USING (SELECT DISTINCT {selected} FROM {self._view_sql}) AS s "
+            f"USING (SELECT DISTINCT {selected} FROM {source}) AS s "
             f"ON {on} "
             f"WHEN NOT MATCHED THEN INSERT ({', '.join(_COLUMNS)}) VALUES ({values}) "
             "WHEN NOT MATCHED BY SOURCE THEN DELETE"
@@ -182,11 +220,17 @@ class LakeflowSyncSource:
         if not self.incremental:
             self._drop_cdf_table()
             return self.view_fqn
-        logger.info("Merging %s into change-feed table %s", self.view_fqn, self.cdf_fqn)
+        logger.info(
+            "Merging %s into change-feed table %s",
+            self.data_fqn or self.view_fqn,
+            self.cdf_fqn,
+        )
         self._run(self.create_table_sql())
         self._run(self.merge_sql())
         try:
-            self.changes = self._last_merge_changes()
+            history = self._history()
+            self.changes = self._last_merge_changes(history)
+            self.data_version = self._last_data_version(history)
         except Exception as exc:  # noqa: BLE001 - counts only steer the refresh kind
             logger.warning("Could not read MERGE counts of %s: %s", self.cdf_fqn, exc)
         if self.fingerprint:
@@ -225,6 +269,40 @@ class LakeflowSyncSource:
         self._wait_until_deleted(mgr, name)
         return self._ensure(mgr, synced_uc, source)
 
+    def sync_not_needed(self, mgr: Any, synced_name: str) -> bool:
+        """True when this build has nothing to send to Lakebase.
+
+        Holds only for an incremental refresh whose MERGE inserted and deleted
+        nothing, on a synced table that is idle and already synced the latest
+        ``<view>_cdf`` version that changed rows. Anything unknown (counts,
+        versions, state) means "sync", so a sync that failed earlier is never
+        mistaken for an up-to-date table.
+        """
+        c = self.changes
+        if not self.incremental or self.full_refresh or c is None:
+            return False
+        if c.inserted or c.deleted or self.data_version is None:
+            return False
+        synced = mgr.get(synced_name)
+        if not self.synced_table_idle(synced):
+            return False
+        status = getattr(synced, "data_synchronization_status", None)
+        last_sync = getattr(status, "last_sync", None)
+        info = getattr(last_sync, "delta_table_sync_info", None)
+        synced_version = getattr(info, "delta_commit_version", None)
+        try:
+            return int(synced_version) >= self.data_version
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def synced_table_idle(synced: Any) -> bool:
+        """True when *synced* finished its last update and has nothing pending."""
+        status = getattr(synced, "data_synchronization_status", None)
+        state = getattr(status, "detailed_state", None) or getattr(status, "state", "")
+        state = str(getattr(state, "name", state) or "").upper()
+        return state.removeprefix("SYNCED_TABLE_") == _IDLE_STATE
+
     @staticmethod
     def _wait_until_deleted(mgr: Any, name: str) -> None:
         """Wait for a deleted registration to disappear before creating it again.
@@ -258,26 +336,61 @@ class LakeflowSyncSource:
         changed = None
         if stored and self.fingerprint:
             changed = stored != self.fingerprint
-        last = self._last_merge_changes()
+        last = self._last_merge_changes(self._history())
         return {
             "first_load": False,
             "mapping_changed": changed,
             "last": last.as_dict() if last else None,
         }
 
-    def _last_merge_changes(self) -> Optional[_Changes]:
-        """Inserted/deleted counts of the latest MERGE, from the Delta history."""
-        history = self._query(f"DESCRIBE HISTORY {self._cdf_sql} LIMIT 20")
+    def _history(self) -> list:
+        """Latest ``<view>_cdf`` commits, newest first."""
+        return self._query(f"DESCRIBE HISTORY {self._cdf_sql} LIMIT {_HISTORY_WINDOW}")
+
+    def _last_merge_changes(self, history: list) -> Optional[_Changes]:
+        """Inserted/deleted counts of the latest MERGE in *history*."""
         merge = next((h for h in history if h.get("operation") == "MERGE"), None)
         if merge is None:
             return None
-        metrics = self._as_mapping(merge.get("operationMetrics"))
+        ins, dels = self._merge_counts(merge)
         rows = self._query(f"SELECT COUNT(*) AS n FROM {self._cdf_sql}")
         return _Changes(
-            inserted=int(metrics.get("numTargetRowsInserted") or 0),
-            deleted=int(metrics.get("numTargetRowsDeleted") or 0),
+            inserted=ins,
+            deleted=dels,
             rows=int((rows[0] if rows else {}).get("n") or 0),
         )
+
+    def _merge_counts(self, commit: Dict[str, Any]) -> tuple:
+        metrics = self._as_mapping(commit.get("operationMetrics"))
+        return (
+            int(metrics.get("numTargetRowsInserted") or 0),
+            int(metrics.get("numTargetRowsDeleted") or 0),
+        )
+
+    def _last_data_version(self, history: list) -> Optional[int]:
+        """Version a synced table must have reached to hold every row change.
+
+        That is the newest version in *history* that changed rows. Property
+        changes, OPTIMIZE/VACUUM and MERGEs that inserted and deleted nothing
+        leave the rows as they were. When no commit in the window changed
+        rows, the last change is older than the window, so its oldest version
+        is a safe bound. ``None`` when a version cannot be read.
+        """
+        oldest: Optional[int] = None
+        for commit in history:
+            try:
+                version = int(commit.get("version"))
+            except (TypeError, ValueError):
+                return None
+            operation = str(commit.get("operation") or "").upper()
+            if operation in _NO_DATA_OPERATIONS:
+                oldest = version
+                continue
+            if operation == "MERGE" and not any(self._merge_counts(commit)):
+                oldest = version
+                continue
+            return version
+        return oldest
 
     @staticmethod
     def _as_mapping(value: Any) -> Dict[str, Any]:

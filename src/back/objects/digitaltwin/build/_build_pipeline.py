@@ -166,10 +166,13 @@ def _report_post_sync_triple_count(pipe: Any) -> None:
     turn a successful sync into a failed build, and must not publish
     ``0`` as if the graph were empty.
     """
-    counted = False
+    counted = pipe.known_triple_count is not None
     try:
-        pipe.triple_count = pipe._count_view_triples()
-        counted = True
+        if counted:
+            pipe.triple_count = pipe.known_triple_count
+        else:
+            pipe.triple_count = pipe._count_view_triples()
+            counted = True
     except InfrastructureError as exc:
         logger.warning(
             "[DT-BUILD %s] could not count the synced triples "
@@ -264,6 +267,14 @@ class _BuildPipeline:
         self.relationship_mappings: list = []
         self.spark_sql: str = ""
         self.triple_count: int = 0
+        # Set when the count is already known (MERGE result, stored signature).
+        self.known_triple_count: Optional[int] = None
+        self.data_table: str = ""
+        self.data_table_mode: str = ""
+        self.build_mode: str = "full"
+        self.sync_changes: Any = None
+        self._view_sql_created: str = ""
+        self._signature: Any = None
         # Lakebase managed-synced mode flag, resolved once before _open_store.
         self._lakebase_engine_config: Dict[str, Any] = {}
         self._graph_engine: str = ""
@@ -388,15 +399,15 @@ class _BuildPipeline:
         """
         from back.core.graphdb.delta import materialize
 
-        logger.debug(
-            "[DT-BUILD %s] counting triples in VIEW %s", self.task_id, self.view_table
+        # The materialized copy holds the same rows; counting it does not rerun
+        # the mapping SQL.
+        relation = (
+            self.data_table if self.data_table_mode == "table" else self.view_table
         )
-        count = materialize.count_triples(self.source_client, self.view_table)
+        logger.debug("[DT-BUILD %s] counting triples in %s", self.task_id, relation)
+        count = materialize.count_triples(self.source_client, relation)
         logger.debug(
-            "[DT-BUILD %s] VIEW %s contains %d triple(s)",
-            self.task_id,
-            self.view_table,
-            count,
+            "[DT-BUILD %s] %s contains %d triple(s)", self.task_id, relation, count
         )
         return count
 
@@ -419,6 +430,8 @@ class _BuildPipeline:
             if not self._open_store():
                 return
             self._sync_flags_from_store()
+            if self._finish_if_unchanged():
+                return
 
             t_phase = time.time()
             if not self._create_view():
@@ -436,6 +449,8 @@ class _BuildPipeline:
                 return
 
             self._log_phase("apply_graph", t_phase)
+            if self._signature is not None:
+                self._signature.remember(self.triple_count)
 
             if not self.is_api:
                 self._populate_session_cache()
@@ -633,6 +648,7 @@ class _BuildPipeline:
             logger.info(
                 "[DT-BUILD %s] VIEW %s created", self.task_id, self.view_table
             )
+            self._view_sql_created = view_sql
             return True
         except Exception as exc:  # noqa: BLE001
             if self.is_api:
@@ -661,6 +677,8 @@ class _BuildPipeline:
 
         catalog, schema, vname = self.parts
         view_sql = self._view_sql_for_build()
+        if view_sql == self._view_sql_created:
+            return True  # _create_view already emitted object_hash
         logger.info(
             "[DT-BUILD %s] refreshing Lakeflow source VIEW %s (object_hash required)",
             self.task_id,
@@ -757,6 +775,7 @@ class _BuildPipeline:
             return False
 
         self.data_table = data_table
+        self.data_table_mode = mode
         logger.info(
             "[DT-BUILD %s] built %s (materialization=%s)",
             self.task_id,
@@ -1005,6 +1024,50 @@ class _BuildPipeline:
         )
         return written
 
+    def _synced_uc_target(self) -> str:
+        """UC name of this graph's Lakeflow synced table."""
+        from back.core.graphdb.lakebase.LakebaseFlatStore import (
+            resolve_sync_uc_fallback_catalog,
+        )
+
+        fallback = resolve_sync_uc_fallback_catalog(
+            self.domain, self.settings, self.delta_cfg
+        )
+        return self.store.synced_uc_name(self.graph_name, fallback_catalog=fallback)
+
+    def _graph_cache_needs_rebuild(self) -> bool:
+        from back.core.graphdb.SearchCachePolicy import SearchCachePolicy
+
+        return SearchCachePolicy.graph_cache_needs_rebuild(self.domain)
+
+    def _finish_if_unchanged(self) -> bool:
+        """Finish at once when nothing the last successful build read has changed.
+
+        Managed-sync builds only. The signature is computed for every such
+        build (and stored once it succeeds); the shortcut also needs an idle
+        synced table, a ready graph cache and a refresh choice other than Full.
+        """
+        if not self._uses_synced_pipeline():
+            return False
+        from back.objects.digitaltwin.build.LakeflowSyncStep import BUILD_MODE_NO_CHANGE
+        from back.objects.digitaltwin.build.UnchangedBuildCheck import (
+            UnchangedBuildCheck,
+        )
+
+        check = UnchangedBuildCheck(self)
+        triples = check.triples_if_unchanged()
+        self._signature = check.signature
+        if triples is None:
+            return False
+        self.triple_count = triples
+
+        self.tm.update_progress(self.task_id, 90, "No changes since the last build")
+        self.build_mode = BUILD_MODE_NO_CHANGE
+        if not self.is_api:
+            self._populate_session_cache()
+        self._complete_task()
+        return True
+
     def _apply_via_synced_pipeline(self) -> bool:
         """Lakebase managed-synced apply path -- triples never enter the app.
 
@@ -1019,27 +1082,17 @@ class _BuildPipeline:
         7. ``TRUNCATE`` the companion for a clean reasoning slate.
         """
         from back.core.errors import InfrastructureError
-        from back.core.graphdb.lakebase.LakebaseFlatStore import (
-            resolve_sync_uc_fallback_catalog,
-        )
 
         t0 = time.time()
         try:
             mgr = self.store.synced_manager()
-            fallback_cat = resolve_sync_uc_fallback_catalog(
-                self.domain, self.settings, self.delta_cfg
-            )
-            synced_uc = self.store.synced_uc_name(
-                self.graph_name, fallback_catalog=fallback_cat
-            )
+            synced_uc = self._synced_uc_target()
             logger.info(
                 "[DT-BUILD %s] Managed-sync registers UC synced table at %s "
-                "(graph_engine_config.sync_uc_catalog=%r; fallback_catalog=%r; "
-                "UC schema segment=%s)",
+                "(graph_engine_config.sync_uc_catalog=%r; UC schema segment=%s)",
                 self.task_id,
                 synced_uc,
                 (self.store.sync_uc_catalog or "").strip() or None,
-                fallback_cat or None,
                 self.store.graph_schema,
             )
         except InfrastructureError as exc:
@@ -1109,6 +1162,7 @@ class _BuildPipeline:
                 self.store.sync_table_mode,
                 refresh=self.sync_refresh,
                 fingerprint=LakeflowSyncSource.fingerprint_of(self.r2rml_content, self.base_uri),
+                data_fqn=self.data_table if self.data_table_mode == "table" else "",
             )
             _synced_obj = sync_source.register(mgr, synced_uc)
             # ensure() may have used a fallback name (ghost control-plane state);
@@ -1187,80 +1241,16 @@ class _BuildPipeline:
 
         _adv()  # → "Syncing data from Delta (Lakeflow)"
 
-        # Step 5 — trigger Lakeflow snapshot and wait for ONLINE.
-        logger.debug(
-            "[DT-BUILD %s] step 5/7: triggering Lakeflow sync for %s "
-            "(timeout=%ss)",
-            self.task_id,
-            synced_uc,
-            self.store.sync_timeout_s,
-        )
-        _human = {
-            "PROVISIONING": "provisioning pipeline…",
-            "PROVISIONING_PIPELINE_RESOURCES": "provisioning pipeline resources…",
-            "PROVISIONING_INITIAL_SNAPSHOT": "initial snapshot in progress…",
-            "ONLINE_TRIGGERED_UPDATE": "snapshot update running…",
-            "ONLINE_CONTINUOUS_UPDATE": "continuous update running…",
-            "ONLINE_PIPELINE_FAILED": "pipeline error — retrying…",
-            "OFFLINE": "pipeline offline — waiting…",
-        }
+        # Step 5 — trigger the Lakeflow refresh and wait (skipped when empty).
+        from back.objects.digitaltwin.build.LakeflowSyncStep import LakeflowSyncStep
 
-        def _on_sync_state(pipeline_state: str) -> None:
-            label = _human.get(pipeline_state, pipeline_state.lower().replace("_", " "))
-            logger.info(
-                "[DT-BUILD %s] Lakeflow pipeline state → %s",
-                self.task_id,
-                pipeline_state,
-            )
-            if not self.is_api:
-                self.tm.update_progress(
-                    self.task_id,
-                    58,
-                    f"Lakebase sync ({sync_source.refresh_label}) — {label}",
-                )
-
-        t_sync = time.time()
-        try:
-            state = mgr.trigger_and_wait(
-                actual_synced_uc,
-                timeout_s=self.store.sync_timeout_s,
-                full_refresh=sync_source.full_refresh,
-                cancel_check=self._is_cancelled,
-                on_state_change=_on_sync_state,
-            )
-            logger.info(
-                "[DT-BUILD %s] step 5/7 done: Lakeflow pipeline reached %s "
-                "in %.1fs (total elapsed from build start=%.1fs)",
-                self.task_id,
-                state,
-                time.time() - t_sync,
-                time.time() - t0,
-            )
-        except OperationCancelledError as exc:
-            # User cancelled the task while we were polling Lakeflow. The
-            # task is already in CANCELLED — do NOT flip it to FAILED.
-            logger.info(
-                "[DT-BUILD %s] step 5/7 aborted by user cancel for %s (%s)",
-                self.task_id,
-                synced_uc,
-                exc,
-            )
+        sync_step = LakeflowSyncStep(self, mgr, sync_source, actual_synced_uc)
+        if not sync_step.run(t0):
             return False
-        except Exception as exc:  # noqa: BLE001
-            logger.exception(
-                "[DT-BUILD %s] step 5/7 FAILED: Lakeflow sync for %s "
-                "did not complete after %.1fs — state may be stuck in "
-                "provisioning; check the Lakebase synced-table pipeline "
-                "in the Databricks UI. Error: %s",
-                self.task_id,
-                synced_uc,
-                time.time() - t_sync,
-                exc,
-            )
-            self.tm.fail_task(
-                self.task_id, f"Lakebase sync did not complete: {exc}"
-            )
-            return False
+        self.build_mode = sync_step.build_mode
+        self.sync_changes = sync_source.changes
+        if sync_source.changes is not None:
+            self.known_triple_count = sync_source.changes.rows
 
         _adv()  # → "Creating graph viewer union view"
 
@@ -1307,6 +1297,17 @@ class _BuildPipeline:
             return False
 
         _adv()  # → "Finalizing graph viewer"
+
+        if sync_step.skipped and not self._graph_cache_needs_rebuild():
+            # Nothing reached Lakebase: keeping the companion (inferences on
+            # unchanged data) leaves the union view and its adjacency as they were.
+            logger.info(
+                "[DT-BUILD %s] step 7/7 skipped: graph unchanged, companion and "
+                "adjacency kept",
+                self.task_id,
+            )
+            _report_post_sync_triple_count(self)
+            return True
 
         # Step 7 — truncate companion for a clean reasoning slate.
         t_step = time.time()
@@ -1604,12 +1605,16 @@ class _BuildPipeline:
             "triple_count": self.triple_count,
             "view_table": self.view_table,
             "graph_name": self.graph_name,
-            "build_mode": "full",
+            "build_mode": self.build_mode,
             "duration_seconds": duration,
         }
         if not self.is_api:
             result_data["phase_times"] = self.phase_times
-        msg = f"Full rebuild: {self.triple_count} triples in {duration:.1f}s"
+        from back.objects.digitaltwin.build.LakeflowSyncStep import LakeflowSyncStep
+
+        msg = LakeflowSyncStep.completion_message(
+            self.build_mode, self.sync_changes, self.triple_count, duration
+        )
         if definition_sync:
             result_data["definition_sync"] = definition_sync
             msg += f"; {definition_sync['message']}"

@@ -73,6 +73,7 @@ class TestIncrementalSync:
         assert plan["choices"] == ["auto", "incremental", "full"]
         assert plan["recommended"] == "auto"
         assert plan["auto_full_ratio"] == 0.5
+        assert plan["small_graph_triples"] == 1_000_000
         assert plan["mapping_changed"] is False
 
     def test_current_mapping_fingerprint_is_compared(self):

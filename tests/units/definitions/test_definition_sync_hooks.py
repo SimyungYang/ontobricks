@@ -98,7 +98,7 @@ class TestBuildHook:
         pipe.__dict__.update(
             tm=MagicMock(), task_id="t", start_time=0.0, phase_times={}, is_api=False,
             build_kind="session", domain_name="Sales", triple_count=3, view_table="c.s.v",
-            graph_name="g", ontology_config=ontology,
+            graph_name="g", ontology_config=ontology, build_mode="full", sync_changes=None,
         )
         pipe._record_build_run = MagicMock()
         pipe._persist_last_build_to_registry = MagicMock()

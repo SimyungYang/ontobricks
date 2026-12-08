@@ -1,0 +1,99 @@
+## perf(lakebase): skip the sync when nothing changed and compute the mapping once
+
+Context:
+A Lakebase managed-sync build of a 100,202-triple graph with nothing changed
+took 75-92 s on Incremental. The mapping SQL ran three times (CTAS into
+`<view>_data`, the MERGE into `<view>_cdf`, the post-sync count), the VIEW was
+created twice, and the Lakeflow refresh ran even with an empty change feed
+(~25 s of pipeline start-up, plus 6-10 s of poll lag). The completion message
+always said "Full rebuild". Builds now detect what changed first and run only
+the steps that are needed.
+
+Changes:
+1. src/back/objects/digitaltwin/build/BuildInputSignature.py (new) — signature
+   of everything a managed-sync build reads: the VIEW SQL, the Delta version of
+   every source table its mappings read (one `information_schema.tables` lookup
+   per catalog, then `DESCRIBE HISTORY … LIMIT 1` per table, probed
+   concurrently) and the build target (schedule, synced table, graph schema,
+   relations). Stored with the triple count as `ontobricks.build_signature` /
+   `ontobricks.build_triple_count` on `<view>_data` after a successful build.
+   Not computed (build runs normally) when a source is a view, metric view or
+   non-Delta table, cannot be resolved to `catalog.schema.table` (two-part
+   names, comma joins, table-valued functions), or the SQL calls a
+   non-deterministic function.
+2. src/back/objects/digitaltwin/build/UnchangedBuildCheck.py (new) — before
+   any SQL runs, finishes a build whose signature equals the last successful
+   one, when the refresh choice is not Full, the graph cache is ready and the
+   synced table is idle. It also confirms that the gateway VIEW (and
+   `<view>_cdf` on Incremental) still exists, since the shortcut skips CREATE
+   VIEW and the MERGE; a missing relation means "build normally". Any failure
+   means "build normally".
+3. src/back/objects/digitaltwin/build/LakeflowSyncStep.py (new) — step 5 of
+   the managed-sync apply, extracted from `_BuildPipeline`: skips the Lakeflow
+   refresh when `LakeflowSyncSource.sync_not_needed` holds, otherwise triggers
+   and waits as before; names the build mode and the completion message
+   ("Full rebuild…", "Incremental sync: +a / -b rows…", "No changes — Lakebase
+   already up to date…").
+4. src/back/core/graphdb/lakebase/LakeflowSyncSource.py — the MERGE can read
+   the materialized `<view>_data` copy (hash computed like the view), so the
+   mapping SQL runs once; `sync_not_needed()` is true only for an empty MERGE
+   on an idle synced table that already synced the newest `<view>_cdf` version
+   that changed rows (so an earlier failed sync is never skipped). The
+   history window is 100 commits; when none of them changed rows, the oldest
+   version in the window is the bound, so a long run of empty MERGEs does not
+   stop the skip;
+   `synced_table_idle()`; `SMALL_GRAPH_TRIPLES`.
+5. src/back/core/graphdb/lakebase/_companion_ddl.py — `object_hash_sql()`
+   shared by the view wrapper and the MERGE.
+6. src/back/objects/digitaltwin/build/_build_pipeline.py — runs the unchanged
+   check before CREATE VIEW, stores the signature after a successful apply,
+   skips the second VIEW create when the first already exposed `object_hash`,
+   MERGEs from `<view>_data`, takes the triple count from the MERGE (or counts
+   `<view>_data`, not the VIEW), skips the companion truncate and the adjacency
+   rebuild when no sync ran (the union view is unchanged; a pending graph cache
+   is still rebuilt), reports `build_mode` full / incremental / no_change.
+7. src/back/core/graphdb/SearchCachePolicy.py — `graph_cache_needs_rebuild()`.
+8. src/back/core/graphdb/lakebase/SyncedTableManager.py — polls every 2 s for
+   the first two minutes of a wait, then every 5 s.
+9. src/back/objects/registry/schedule/build.py — scheduled builds skip the
+   Lakeflow refresh (and the companion truncate) when the change feed is empty.
+10. src/back/objects/digitaltwin/build/TwinSyncRefreshPlan.py,
+    src/front/static/query/js/query-sync.js — the build dialog notes that
+    Incremental saves little below one million triples.
+11. src/front/static/global/js/i18n-ko.js — Korean for the new messages.
+12. docs/backend.md, docs/user-guide.md — fast paths documented.
+13. tests — test_build_input_signature.py, test_build_fast_path.py (new);
+    test_lakeflow_sync_source.py, test_build_pipeline_streaming.py,
+    test_twin_sync_refresh_plan.py, test_settings_lakebase_sync_defaults.py,
+    test_definition_sync_hooks.py (bare pipeline gets the new attributes);
+    architecture baseline tightened (_BuildPipeline 1452 → 1451,
+    _apply_via_synced_pipeline 355 → 288, SyncedTableManager 814 → 811).
+
+Modified files:
+- changelogs/v0.9.4/simyung-yang_2026-12-08.log
+- docs/backend.md
+- docs/user-guide.md
+- src/back/core/graphdb/SearchCachePolicy.py
+- src/back/core/graphdb/lakebase/LakeflowSyncSource.py
+- src/back/core/graphdb/lakebase/SyncedTableManager.py
+- src/back/core/graphdb/lakebase/_companion_ddl.py
+- src/back/objects/digitaltwin/build/BuildInputSignature.py
+- src/back/objects/digitaltwin/build/LakeflowSyncStep.py
+- src/back/objects/digitaltwin/build/TwinSyncRefreshPlan.py
+- src/back/objects/digitaltwin/build/UnchangedBuildCheck.py
+- src/back/objects/digitaltwin/build/__init__.py
+- src/back/objects/digitaltwin/build/_build_pipeline.py
+- src/back/objects/registry/schedule/build.py
+- src/front/static/global/js/i18n-ko.js
+- src/front/static/query/js/query-sync.js
+- tests/units/architecture/baseline.json
+- tests/units/core/test_lakeflow_sync_source.py
+- tests/units/definitions/test_definition_sync_hooks.py
+- tests/units/dtwin/test_build_fast_path.py
+- tests/units/dtwin/test_build_input_signature.py
+- tests/units/dtwin/test_build_pipeline_streaming.py
+- tests/units/dtwin/test_twin_sync_refresh_plan.py
+- tests/units/front/test_settings_lakebase_sync_defaults.py
+
+Test result:
+`uv run --frozen pytest -q -m "not scenario"`: 10749 passed, 338 skipped, 8 deselected, 0 failed.

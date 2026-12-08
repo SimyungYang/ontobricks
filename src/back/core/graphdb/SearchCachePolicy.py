@@ -171,6 +171,20 @@ class SearchCachePolicy:
         )
 
     @staticmethod
+    def graph_cache_needs_rebuild(domain: Any) -> bool:
+        """Whether the cache is on but not marked ready (a build must rebuild it)."""
+        info = SearchCachePolicy._domain_info(domain)
+        enabled = SearchCachePolicy.normalize_graph_cache_enabled(
+            info.get("graph_cache_enabled")
+        )
+        state = SearchCachePolicy.normalize_graph_cache_state(
+            info.get("graph_cache_state"),
+            enabled=enabled,
+            default_when_missing=GRAPH_CACHE_STATE_PENDING,
+        )
+        return enabled and state != GRAPH_CACHE_STATE_READY
+
+    @staticmethod
     def mark_graph_cache_ready(domain: Any) -> None:
         """Record a successful companion rebuild on *domain.info* when enabled."""
         info = SearchCachePolicy._domain_info(domain)

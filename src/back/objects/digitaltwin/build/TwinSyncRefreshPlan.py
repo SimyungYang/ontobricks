@@ -16,6 +16,7 @@ from back.core.graphdb.lakebase.LakeflowSyncSource import (
     MAX_INCREMENTAL_CHANGE_RATIO,
     REFRESH_AUTO,
     REFRESH_CHOICES,
+    SMALL_GRAPH_TRIPLES,
 )
 from back.core.logging import get_logger
 from shared.config.constants import DEFAULT_BASE_URI
@@ -39,7 +40,8 @@ class TwinSyncRefreshPlan:
         ``applicable`` is False unless the graph engine is Lakebase with an
         incremental (``triggered``) managed sync; the dialog is skipped then.
         Otherwise the payload carries the choices, the recommended one, the
-        auto threshold and :meth:`LakeflowSyncSource.last_build_summary`.
+        auto threshold, the size under which Incremental saves little
+        (``small_graph_triples``) and :meth:`LakeflowSyncSource.last_build_summary`.
         """
         engine = GraphDBFactory._resolve_graph_engine(domain, settings, force=True)
         cfg = lakebase_section(
@@ -64,6 +66,7 @@ class TwinSyncRefreshPlan:
             "choices": list(REFRESH_CHOICES),
             "recommended": REFRESH_AUTO,
             "auto_full_ratio": MAX_INCREMENTAL_CHANGE_RATIO,
+            "small_graph_triples": SMALL_GRAPH_TRIPLES,
             **source.last_build_summary(),
         }
 
