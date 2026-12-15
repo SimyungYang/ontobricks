@@ -1,0 +1,47 @@
+## Merge upstream v0.9.5 into integration-latest
+
+Context: upstream released v0.9.5 (master 87914de0). It contains the final,
+reviewed versions of PRs #311-#316, #324 and #325, which integration-latest
+carried in their pre-review form, plus Cohort Builder memory guards, the
+TaskManager cleanup fix and the filelock bump. The fork-only features
+(Lakebase incremental sync, build fast path, graph chat schema digest) are
+kept.
+
+Changes:
+1. src/back/objects/session/GlobalConfigService.py - take upstream: cold-start
+   read retry (_COLD_START_RETRY_DELAYS_S) on top of the failed-read fallback.
+2. src/back/core/graphdb/lakebase/SyncedTableManager.py - take upstream:
+   project token matched only as a path or quoted name; purge_data=False on a
+   Postgres-API table raises ValidationError. Fork fast polling and
+   full_refresh=False for triggered tables are kept (all fork callers pass
+   purge_data=True).
+3. src/back/core/graphdb/lakebase/_companion_ddl.py - drop the duplicate
+   ensure_schema_writable left by the merge (both copies were identical).
+4. src/back/core/graphdb/adjacency.py - take upstream docstring (per-level cap
+   limit).
+5. src/api/routers/internal/dtwin.py - keep the fork layout (no extra blank
+   line) so the chat handlers stay within the size budget.
+6. tests/units/agents/test_loopback_http.py,
+   tests/units/core/test_companion_ddl_schema_access.py,
+   tests/units/core/test_synced_tables_rest_api.py,
+   tests/units/scripts/test_deploy_app_permissions_prestart.py,
+   tests/units/settings/test_graph_engine_config.py,
+   tests/units/architecture/baseline.json - take upstream.
+7. tests/units/api/test_dtwin_assistant_chat.py - keep the fork patch of
+   _chat_schema_digest.
+
+Modified files (conflict resolution):
+- src/api/routers/internal/dtwin.py
+- src/back/core/graphdb/adjacency.py
+- src/back/core/graphdb/lakebase/SyncedTableManager.py
+- src/back/core/graphdb/lakebase/_companion_ddl.py
+- src/back/objects/session/GlobalConfigService.py
+- tests/units/agents/test_loopback_http.py
+- tests/units/api/test_dtwin_assistant_chat.py
+- tests/units/architecture/baseline.json
+- tests/units/core/test_companion_ddl_schema_access.py
+- tests/units/core/test_synced_tables_rest_api.py
+- tests/units/scripts/test_deploy_app_permissions_prestart.py
+- tests/units/settings/test_graph_engine_config.py
+
+Test result: uv run --frozen pytest -q -m "not scenario" -> 10782 passed, 338 skipped, 8 deselected.

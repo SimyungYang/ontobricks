@@ -191,8 +191,13 @@ class TestLoopbackClientNonAsciiDisplayName:
 
         # Re-parse the loopback request the way the receiving FastAPI app does.
         received = _inbound_request(list(seen[0].headers.raw)).headers
-        identity = ("x-forwarded-email", "x-forwarded-user", "x-forwarded-access-token",
-                    "x-forwarded-preferred-username", "x-csrf-token")
+        identity = (
+            "x-forwarded-email",
+            "x-forwarded-user",
+            "x-forwarded-access-token",
+            "x-forwarded-preferred-username",
+            "x-csrf-token",
+        )
         assert {k: received.get(k) for k in identity} == {
             k: inbound.headers.get(k) for k in identity
         }

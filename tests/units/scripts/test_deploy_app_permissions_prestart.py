@@ -27,7 +27,9 @@ def _body() -> str:
 
 def _helper_source() -> str:
     """Return the ``grant_app_self_permissions`` definition from deploy.sh."""
-    match = re.search(r"^grant_app_self_permissions\(\) \{\n.*?^\}\n", _body(), re.M | re.S)
+    match = re.search(
+        r"^grant_app_self_permissions\(\) \{\n.*?^\}\n", _body(), re.M | re.S
+    )
     assert match, "grant_app_self_permissions() not found in deploy.sh"
     return match.group(0)
 
@@ -36,7 +38,9 @@ def _run_helper(tmp_path: Path, bootstrap_exit: int) -> subprocess.CompletedProc
     """Run the real helper against a fake bootstrap script in ``tmp_path``."""
     fake = tmp_path / "scripts" / "bootstrap" / "app-permissions.sh"
     fake.parent.mkdir(parents=True)
-    fake.write_text(f'#!/usr/bin/env bash\necho "called with: $*"\nexit {bootstrap_exit}\n')
+    fake.write_text(
+        f'#!/usr/bin/env bash\necho "called with: $*"\nexit {bootstrap_exit}\n'
+    )
     script = (
         "set -euo pipefail\n"
         'begin_step() { echo "STEP $1"; }\n'
@@ -55,7 +59,9 @@ def _run_helper(tmp_path: Path, bootstrap_exit: int) -> subprocess.CompletedProc
 class TestPreStartWiring:
     def test_prestart_grant_runs_after_the_last_bundle_deploy(self):
         body = _body()
-        assert body.index(PRESTART_LABEL) > body.rindex("\n    databricks bundle deploy ")
+        assert body.index(PRESTART_LABEL) > body.rindex(
+            "\n    databricks bundle deploy "
+        )
 
     def test_prestart_grant_runs_before_the_apps_start(self):
         body = _body()
